@@ -14,7 +14,7 @@
   - [5.1 SendBuffers / RecvBuffers：预分配缓冲环](#51-sendbuffers--recvbuffers预分配缓冲环)
   - [5.2 WRId：CQE 回来时"这是谁"](#52-wridcqe-回来时这是谁)
   - [5.3 ImmData：搭便车的 4 字节控制信令（字节级格式）](#53-immdata搭便车的-4-字节控制信令字节级格式)
-  - [5.4 CQ 轮询：事件分发循环](#54-cq-轮询事件分发循环)
+  - [5.4 CQ 轮询：事件分发循环](#54-cq-轮询rdma-为什么还需要-epoll)
   - [5.5 RDMA 读写：RDMAPostCtx 与批量](#55-rdma-读写rdmapostctx-与批量)
   - [5.6 优雅关闭与 Drainer](#56-优雅关闭与-drainer)
 - [6. 内存层：RDMABuf / RDMARemoteBuf / RDMABufPool](#6-内存层rdmabuf--rdmaremotebuf--rdmabufpool)
@@ -69,12 +69,12 @@ sequenceDiagram
 TCP 发送数据 (传统):
   应用 buf → write() → 内核拷贝 → 协议栈 → 网卡 → 网络
               ↑ 系统调用    ↑ 一次拷贝     ↑ 又一次拷贝
-              (~50μs 延迟)
+              (示意路径；延迟需在具体环境测量)
 
 RDMA 发送数据:
   应用 buf (已注册) → 网卡 DMA 直读 → 网络
                         ↑ 不经内核, 零拷贝
-                        (~1μs 延迟)
+                        (示意路径；延迟需在具体环境测量)
 ```
 
 ### RDMA 的三个前提

@@ -1,0 +1,2167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chunk Engine · 3FS 交互式源码解析</title>
+<style>
+/* ============================================================
+   3FS 交互式文档 · 模板 v1 (试点: chunk_engine)
+   零依赖自包含：纯 HTML/CSS/JS，file:// 双击可用，无任何外部资源
+   色板全站统一（CSS 变量），语义见 :root 注释
+   ============================================================ */
+:root{
+  --bg:#fafbfc;            /* 页面底 */
+  --panel:#ffffff;         /* 卡片面 */
+  --fg:#1f2328;            /* 正文 */
+  --muted:#57606a;         /* 次要文字 */
+  --border:#d0d7de;        /* 边框 */
+  --code-bg:#f6f8fa;
+
+  --c-data:#0969da;        /* 数据流 / 磁盘数据 —— 蓝 */
+  --c-data-bg:#ddf4ff;
+  --c-ctrl:#1a7f37;        /* 控制流 / 分配动作 —— 绿 */
+  --c-ctrl-bg:#dafbe1;
+  --c-err:#cf222e;         /* 错误路径 —— 红 */
+  --c-err-bg:#ffebe9;
+  --c-meta:#8250df;        /* 元数据 / 寻址字段 —— 紫 */
+  --c-meta-bg:#fbefff;
+  --c-frozen:#9a6700;      /* 冻结 / 中间态 / index 字段 —— 黄 */
+  --c-frozen-bg:#fff8c5;
+  --c-step:#fff8c5;        /* 当前步骤高亮 */
+
+  --radius:8px;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;background:var(--bg);color:var(--fg);
+  font-family:system-ui,-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  font-size:15px;line-height:1.75;
+}
+a{color:var(--c-data);text-decoration:none}
+a:hover{text-decoration:underline}
+code{font-family:var(--mono);font-size:.9em;background:var(--code-bg);border:1px solid var(--border);border-radius:4px;padding:1px 5px}
+
+/* ---------- 顶栏 ---------- */
+.topbar{position:sticky;top:0;z-index:50;background:var(--panel);border-bottom:1px solid var(--border)}
+.topbar-inner{max-width:1200px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;padding:10px 20px}
+.brand{font-weight:650;font-size:16px;display:flex;align-items:center;gap:8px}
+.brand-mark{color:var(--c-data);font-size:18px}
+.brand-sub{color:var(--muted);font-weight:400;font-size:13px}
+.topbar-links{display:flex;gap:16px;font-size:13px}
+.topbar-links a{color:var(--muted)}
+.topbar-links a:hover{color:var(--c-data)}
+
+/* ---------- 布局：左侧导航 + 内容 ---------- */
+.layout{max-width:1200px;margin:0 auto;display:grid;grid-template-columns:250px minmax(0,1fr);gap:28px;padding:24px 20px 80px}
+.toc{position:sticky;top:64px;align-self:start;max-height:calc(100vh - 88px);overflow-y:auto;font-size:13px;padding-right:6px}
+.toc-title{font-weight:650;color:var(--muted);letter-spacing:.05em;margin:6px 0 8px;font-size:12px}
+.toc a{display:block;color:var(--muted);padding:3px 10px;border-left:2px solid transparent;border-radius:0 4px 4px 0}
+.toc a:hover{color:var(--fg);background:var(--code-bg);text-decoration:none}
+.toc a.lv2{font-weight:600;margin-top:6px}
+.toc a.lv3{padding-left:24px}
+.toc a.active{color:var(--c-data);border-left-color:var(--c-data);background:var(--c-data-bg)}
+.content{max-width:880px;min-width:0}
+
+/* ---------- 正文排版 ---------- */
+h1{font-size:27px;line-height:1.35;margin:18px 0 6px}
+h2{font-size:21px;margin:52px 0 14px;padding-bottom:8px;border-bottom:1px solid var(--border)}
+h3{font-size:17.5px;margin:36px 0 10px}
+h4{font-size:15.5px;margin:22px 0 8px}
+p{margin:10px 0}
+.lead{color:var(--muted);font-size:15.5px}
+.meta-line{color:var(--muted);font-size:12.5px;margin-bottom:26px}
+.meta-line code{font-size:11.5px}
+section>h3,.subsec{scroll-margin-top:70px}
+.tbl{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px;background:var(--panel)}
+.tbl th{background:var(--code-bg);text-align:left;font-weight:600}
+.tbl th,.tbl td{border:1px solid var(--border);padding:6px 10px;vertical-align:top}
+.tbl tr:nth-child(even) td{background:#fcfdfe}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.note{border-left:3px solid var(--c-data);background:var(--c-data-bg);padding:10px 14px;border-radius:0 var(--radius) var(--radius) 0;margin:14px 0;font-size:14px}
+.note.warn{border-left-color:var(--c-frozen);background:var(--c-frozen-bg)}
+.note.err{border-left-color:var(--c-err);background:var(--c-err-bg)}
+figure{margin:16px 0}
+figure svg{max-width:100%;height:auto;display:block;background:var(--panel);border:1px solid var(--border);border-radius:var(--radius)}
+.figcap{font-size:12.5px;color:var(--muted);text-align:center;margin-top:6px}
+.badge{display:inline-block;font-size:11.5px;font-weight:600;border-radius:20px;padding:1px 10px;vertical-align:2px}
+.badge.blue{background:var(--c-data-bg);color:var(--c-data)}
+.badge.green{background:var(--c-ctrl-bg);color:var(--c-ctrl)}
+.badge.purple{background:var(--c-meta-bg);color:var(--c-meta)}
+.badge.yellow{background:var(--c-frozen-bg);color:var(--c-frozen)}
+.badge-todo{display:inline-block;font-size:12px;color:var(--muted);border:1px dashed var(--border);border-radius:6px;padding:2px 10px;background:var(--panel)}
+.todo-note{border:1.5px dashed var(--border);border-radius:var(--radius);padding:12px 16px;margin:14px 0;color:var(--muted);font-size:13.5px;background:var(--panel)}
+details{border:1px solid var(--border);border-radius:var(--radius);background:var(--panel);margin:12px 0}
+details summary{cursor:pointer;padding:9px 14px;font-weight:600;font-size:14px}
+details[open] summary{border-bottom:1px solid var(--border)}
+details .details-body{padding:4px 16px 12px}
+.kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--border);border-bottom-width:2px;border-radius:4px;padding:0 5px;background:var(--code-bg)}
+.src-ref{font-family:var(--mono);font-size:12px;color:var(--muted)}
+.nw{white-space:nowrap}
+
+/* ---------- 术语卡（hover 显示） ---------- */
+.term{border-bottom:1px dotted var(--c-meta);cursor:help;position:relative}
+.term::after{
+  content:attr(data-tip);position:absolute;left:50%;bottom:calc(100% + 8px);transform:translateX(-50%);
+  background:#24292f;color:#fff;font-size:12px;line-height:1.5;font-weight:400;
+  padding:7px 11px;border-radius:6px;width:max-content;max-width:320px;
+  opacity:0;pointer-events:none;transition:opacity .12s;z-index:60;white-space:normal;text-align:left}
+.term:hover::after,.term:focus::after{opacity:1}
+
+/* ---------- 图例 ---------- */
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13px;margin:10px 0}
+.legend .li{display:flex;align-items:center;gap:6px}
+.legend .sw{width:14px;height:14px;border-radius:4px;border:1px solid rgba(0,0,0,.15)}
+
+/* ---------- Stepper 分步推演组件 ---------- */
+.stepper{border:1px solid var(--border);border-radius:var(--radius);background:var(--panel);padding:14px;margin:18px 0}
+.stepper .stage svg{border:none;border-radius:0;background:transparent;margin:0}
+.stepper .stage{border-bottom:1px solid var(--border);padding-bottom:8px;margin-bottom:10px}
+.stepper .captions{margin:10px 0 0;padding-left:22px;font-size:14px;color:var(--fg)}
+.stepper.live .captions{display:none}
+.st-panel{display:none}
+.stepper.live .st-panel{display:block}
+.st-caption{min-height:64px;font-size:14.5px;padding:2px 2px 8px}
+.st-caption .st-idx{font-weight:700;color:var(--c-data);margin-right:6px}
+.st-note{font-family:var(--mono);font-size:12px;color:var(--muted);margin-bottom:8px}
+.st-btns{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.st-btns button{
+  font:inherit;font-size:13px;padding:5px 14px;border-radius:6px;cursor:pointer;
+  border:1px solid var(--border);background:var(--panel);color:var(--fg)}
+.st-btns button:hover:not(:disabled){border-color:var(--c-data);color:var(--c-data)}
+.st-btns button:disabled{opacity:.4;cursor:not-allowed}
+.st-btns button.primary{background:var(--c-data);border-color:var(--c-data);color:#fff}
+.st-btns button.primary:hover:not(:disabled){background:#0757b3;color:#fff}
+.st-progress{font-size:12.5px;color:var(--muted);font-family:var(--mono);margin-left:auto}
+.st-dots{display:flex;gap:6px;align-items:center}
+.st-dots .dot{width:10px;height:10px;border-radius:50%;border:1.5px solid var(--border);background:var(--panel);cursor:pointer;padding:0}
+.st-dots .dot.on{background:var(--c-data);border-color:var(--c-data)}
+.st-hint{font-size:12px;color:var(--muted);margin-top:8px}
+.stepper:focus-visible{outline:2px solid var(--c-data)}
+
+/* ---------- 磁盘目录下钻（动画 #1） ---------- */
+.drill{border:1px solid var(--border);border-radius:var(--radius);background:var(--panel);padding:14px;margin:18px 0}
+.drill-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.crumbs{display:flex;align-items:center;flex-wrap:wrap;gap:4px;font-family:var(--mono);font-size:13px}
+.crumbs .crumb{padding:2px 9px;border-radius:6px;border:1px solid var(--border);background:var(--code-bg);cursor:pointer}
+.crumbs .crumb.cur{background:var(--c-data);border-color:var(--c-data);color:#fff;cursor:default}
+.crumbs .sep{color:var(--muted)}
+.drill-stage{min-height:300px;animation:fadeSlide .28s ease}
+@keyframes fadeSlide{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.dirgrid{display:flex;flex-wrap:wrap;gap:8px}
+.dirgrid .dcell{
+  width:96px;border:1.5px solid var(--border);border-radius:var(--radius);background:var(--panel);
+  padding:8px 6px;text-align:center;cursor:pointer;transition:transform .1s}
+.dirgrid .dcell:hover{border-color:var(--c-data);transform:translateY(-2px)}
+.dirgrid .dcell .nm{font-family:var(--mono);font-weight:700;font-size:14px}
+.dirgrid .dcell .ds{font-size:11px;color:var(--muted)}
+.dirgrid .metacell{width:150px;border-style:dashed}
+.dirgrid .metacell .nm{color:var(--c-meta)}
+.filegrid{display:grid;grid-template-columns:repeat(16,1fr);gap:3px;max-width:560px}
+.filegrid .fcell{
+  aspect-ratio:1;border-radius:4px;border:1px solid var(--border);background:var(--c-data-bg);
+  font-family:var(--mono);font-size:9.5px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:#0a4a8f}
+.filegrid .fcell:hover{border-color:var(--c-data);background:var(--c-data);color:#fff}
+.filegrid .fcell.cur{background:var(--c-data);color:#fff;border-color:var(--c-data);font-weight:700}
+.groupband{display:flex;gap:4px;align-items:stretch;flex-wrap:wrap;max-width:640px}
+.groupband .gcell{
+  flex:1 0 44px;min-height:64px;border-radius:6px;border:1.5px solid var(--border);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;
+  font-size:11px;font-family:var(--mono);background:var(--panel);color:var(--muted)}
+.groupband .gcell.allocated{background:var(--c-ctrl-bg);border-color:var(--c-ctrl);color:#0d5c28}
+.groupband .gcell.allocated:hover{background:var(--c-ctrl);color:#fff}
+.groupband .gcell.cur{outline:2.5px solid var(--c-data);outline-offset:1px}
+.groupband .ellipsis{align-self:center;color:var(--muted);padding:0 4px}
+.slotgrid{display:grid;grid-template-columns:repeat(16,1fr);gap:3px;max-width:560px}
+.slotgrid .scell{aspect-ratio:1;border-radius:3px;border:1px solid var(--border);background:var(--panel)}
+.slotgrid .scell.used{background:var(--c-data);border-color:var(--c-data)}
+.slotgrid .scell.cur{outline:2.5px solid var(--c-frozen);outline-offset:1px}
+.drill-info{margin-top:12px;border-top:1px solid var(--border);padding-top:10px;font-size:13.5px}
+.drill-info .di-title{font-weight:650;margin-bottom:4px}
+.drill-info .di-body{color:var(--fg)}
+.drill-info .di-src{margin-top:4px}
+
+/* ---------- 位编码计算器（动画 #2） ---------- */
+.bits{border:1px solid var(--border);border-radius:var(--radius);background:var(--panel);padding:16px;margin:18px 0}
+.bits-tabs{display:flex;gap:8px;margin-bottom:12px}
+.bits-tabs button{font:inherit;font-size:13.5px;padding:5px 16px;border-radius:20px;border:1.5px solid var(--border);background:var(--panel);cursor:pointer}
+.bits-tabs button.on{background:var(--c-data);border-color:var(--c-data);color:#fff;font-weight:600}
+.bits-bar{display:flex;gap:2px;margin:6px 0 2px}
+.bits-bar .seg{
+  border-radius:6px;border:1.5px solid;cursor:pointer;padding:8px 4px 6px;text-align:center;
+  display:flex;flex-direction:column;gap:2px;justify-content:center;min-width:0;transition:transform .1s;background:var(--panel)}
+.bits-bar .seg:hover{transform:translateY(-2px)}
+.bits-bar .seg.sel{stroke-width:3;outline:2.5px solid var(--fg);outline-offset:2px}
+.bits-bar .seg .sname{font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bits-bar .seg .sbits{font-size:10.5px;opacity:.85;font-family:var(--mono)}
+.bits-bar .seg .sval{font-family:var(--mono);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bits-scale{display:flex;justify-content:space-between;font-family:var(--mono);font-size:10.5px;color:var(--muted);padding:0 2px}
+.bits-flex{display:flex;gap:4px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:2px}
+.seg.size{border-color:var(--c-meta)}   .seg.size .sname{color:var(--c-meta)}
+.seg.cluster{border-color:var(--c-ctrl)} .seg.cluster .sname{color:var(--c-ctrl)}
+.seg.group{border-color:var(--c-data)}   .seg.group .sname{color:var(--c-data)}
+.seg.index{border-color:var(--c-frozen)} .seg.index .sname{color:var(--c-frozen)}
+.bits-io{display:grid;grid-template-columns:auto 1fr auto 1fr;gap:8px 10px;align-items:center;margin:14px 0 6px;font-size:13.5px}
+.bits-io label{color:var(--muted);white-space:nowrap}
+.bits-io input,.bits-io select{
+  font:inherit;font-family:var(--mono);font-size:13.5px;padding:5px 8px;border:1px solid var(--border);
+  border-radius:6px;width:100%;background:var(--panel);color:var(--fg)}
+.bits-io input:focus,.bits-io select:focus{outline:2px solid var(--c-data-bg);border-color:var(--c-data)}
+.bits-io input.bad{border-color:var(--c-err);background:var(--c-err-bg)}
+.bits-u64{grid-column:1 / -1;display:flex;gap:8px;align-items:center;margin-top:4px;flex-wrap:wrap}
+.bits-u64 input{flex:1;min-width:220px}
+.hexline{font-family:var(--mono);font-size:16px;margin:12px 0 2px;word-break:break-all}
+.hexline .hx{padding:1px 4px;border-radius:4px}
+.hx.size{background:var(--c-meta-bg);color:var(--c-meta)}
+.hx.cluster{background:var(--c-ctrl-bg);color:var(--c-ctrl)}
+.hx.group{background:var(--c-data-bg);color:var(--c-data)}
+.hx.index{background:var(--c-frozen-bg);color:var(--c-frozen)}
+.decline{font-family:var(--mono);font-size:12.5px;color:var(--muted)}
+.bits-calc{margin-top:10px;font-size:13.5px;background:var(--code-bg);border:1px solid var(--border);border-radius:6px;padding:8px 12px;font-family:var(--mono);overflow-x:auto}
+.bits-detail{margin-top:12px;border-top:1px dashed var(--border);padding-top:10px;font-size:13.5px}
+.bits-detail table{width:100%;border-collapse:collapse;font-size:13px}
+.bits-detail td{padding:3px 8px 3px 0;vertical-align:top}
+.bits-detail td:first-child{color:var(--muted);white-space:nowrap}
+.bits-ex{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.bits-ex button{font:inherit;font-size:12.5px;padding:4px 12px;border-radius:16px;border:1px solid var(--border);background:var(--panel);cursor:pointer;color:var(--muted)}
+.bits-ex button:hover{border-color:var(--c-data);color:var(--c-data)}
+
+/* ---------- 无 JS 提示 ---------- */
+.nojs{background:var(--c-frozen-bg);border:1px solid var(--c-frozen);color:var(--c-frozen);border-radius:var(--radius);padding:10px 14px;margin:0 0 18px;font-size:13.5px}
+
+footer.page-foot{margin-top:70px;border-top:1px solid var(--border);padding-top:14px;color:var(--muted);font-size:12.5px}
+
+/* ---------- 响应式 ---------- */
+@media (max-width:960px){
+  .layout{grid-template-columns:1fr;gap:14px;padding:14px 12px 60px}
+  .toc{position:static;max-height:none;min-width:0;display:flex;gap:2px;overflow-x:auto;border-bottom:1px solid var(--border);padding-bottom:8px}
+  .toc-title{display:none}
+  .toc a,.toc a.lv3{white-space:nowrap;padding:4px 10px;border:1px solid var(--border);border-radius:16px}
+  .toc a.active{border-color:var(--c-data)}
+  .grid2{grid-template-columns:1fr}
+  .bits-io{grid-template-columns:auto 1fr}
+  .bits-u64{grid-column:1 / -1}
+  .tbl{display:block;overflow-x:auto}   /* 宽表窄屏内滚而非撑破页面 */
+}
+
+/* ---------- 打印 ---------- */
+@media print{
+  .topbar-links,.toc,.st-btns,.st-dots,.st-hint,.drill-head .drill-back,.bits-ex{display:none!important}
+  body{background:#fff}
+  .layout{display:block;max-width:none;padding:0}
+  .stepper.live .captions{display:block}   /* 打印时还原完整旁白列表 */
+  .stepper .st-panel{display:none}
+  figure svg,.stepper,.drill,.bits{break-inside:avoid}
+}
+
+/* ---------- 减少动效 ---------- */
+@media (prefers-reduced-motion: reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{animation:none!important;transition:none!important}
+}
+
+/* Reading surface: native Chinese sans; code stays monospace; offline, no font fetch. */
+:root{--bg:#f6f5f1;--panel:#fffefa;--fg:#252a29;--muted:#626b67;--border:#d9ded5;--code-bg:#efF1eb;--c-data:#236653;--c-data-bg:#e8f0e9;--c-ctrl:#34705c;--c-ctrl-bg:#e5f0e8;--c-meta:#665286;--c-meta-bg:#eeeaf3;--c-frozen:#866324;--c-frozen-bg:#fbf1d9;--c-step:#f5ebcc;--radius:10px}
+body{font-size:16px;line-height:1.85;font-feature-settings:"palt";}
+::selection{background:#d5e6d6;color:#162e24}
+a{ text-underline-offset:4px }
+p,li{text-wrap:pretty} h1,h2,h3,h4{text-wrap:balance}
+.topbar{background:var(--bg);}
+.topbar-inner{max-width:1440px;padding:16px 36px}
+.brand{font-size:15px;letter-spacing:.015em}.brand-mark{font-size:20px}.brand-sub{font-size:12px}
+.layout{max-width:1440px;grid-template-columns:248px minmax(0,1fr);gap:64px;padding:36px 36px 90px}
+.toc{top:86px;max-height:calc(100vh - 110px);font-size:12px;line-height:1.65;padding-right:14px;scrollbar-width:thin}
+.toc-title{font-size:10px;letter-spacing:.15em;margin:4px 0 18px}.toc a{padding:6px 10px}.toc a.lv2{margin-top:15px}.toc a.lv3{padding-left:16px}
+.content{max-width:960px}.content>section{padding-top:12px}.content>section+section{margin-top:32px}
+.hero{border-top:3px solid var(--fg);padding:32px 0 36px;border-bottom:1px solid var(--border)}
+.eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.12em;color:var(--c-data);font-weight:600}
+h1{font-size:clamp(38px,4.3vw,64px);font-weight:650;letter-spacing:-.045em;line-height:1.2;margin:28px 0 22px}
+.hero-lead{font-size:18px;max-width:35em;color:var(--muted);line-height:1.8}.hero-facts{display:flex;gap:40px;padding:20px 0 25px;font-size:12px;color:var(--muted)}.hero-facts strong{font:500 28px var(--mono);color:var(--fg);display:block;margin-bottom:6px}.start-link{font-size:13px;font-weight:600}
+.meta-line{font-size:12px;margin:18px 0 20px;line-height:1.9}
+h2{font-size:27px;letter-spacing:-.025em;margin:40px 0 24px;line-height:1.4;padding-bottom:16px;border-bottom:2px solid var(--fg)}
+h3{font-size:21px;line-height:1.5;margin:40px 0 20px;letter-spacing:-.015em}
+h4{font-size:17px;margin:28px 0 12px}p{margin:16px 0}.lead{font-size:16px}
+section[id],h3[id]{scroll-margin-top:85px}.subsec{padding-top:10px;padding-bottom:24px;border-bottom:1px solid var(--border)}
+.content p,.content>section>ul,.content>section>ol{max-width:50em}
+pre{overflow-x:auto;background:#edf0e9;border:1px solid var(--border);border-radius:8px;padding:20px;font-size:12px;line-height:1.85;tab-size:4;max-width:100%}pre code{background:transparent;border:0;padding:0;font-size:inherit}.table-scroll{overflow:auto;width:100%;margin:20px 0}.tbl{font-size:13px;line-height:1.8;margin:0}.tbl td,.tbl th{padding:12px 14px;border:1px solid var(--border)}.tbl th{background:#e9ede4}.tbl tr:nth-child(even) td{background:#f8f9f4}
+.note{font-size:14px;padding:16px 20px;margin:20px 0}.note p{margin:5px 0}blockquote{margin:24px 0;padding:4px 22px;border-left:3px solid var(--c-data);color:#38564a;background:var(--c-data-bg)}
+.lab{padding:26px;background:var(--panel);border:1px solid #c6d2c5;border-radius:12px;margin:28px 0;box-shadow:0 5px 16px #283b2510}
+.lab-head{display:flex;flex-direction:column;gap:10px;margin-bottom:18px}.lab-head strong{font-size:20px;font-weight:600;letter-spacing:-.015em}.lab p{font-size:13px;color:var(--muted);margin:12px 0}.lab-foot{border-top:1px solid var(--border);padding-top:14px}.lab-controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:16px;font-size:13px}
+button,input,select{font:inherit}button{border:1px solid #b7c4b6;border-radius:6px;background:var(--panel);padding:8px 14px;color:var(--fg);cursor:pointer;touch-action:manipulation}button:hover:not(:disabled){background:var(--c-data-bg);border-color:var(--c-data)}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid #537c64;outline-offset:4px}
+.lab label{font-size:13px;display:block;color:var(--muted)}input[type=number],select{background:#f9faf5;border:1px solid #b8c4b6;border-radius:6px;padding:10px 12px;color:var(--fg);width:100%;margin-top:8px;max-width:100%;font-family:var(--mono);font-size:15px;min-width:0}input[type=checkbox]{accent-color:var(--c-data);width:16px;height:16px;vertical-align:middle}
+.field-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.result{display:block;background:var(--c-data-bg);border-left:3px solid var(--c-data);padding:16px 20px;margin:18px 0 6px;font-family:var(--mono);font-size:14px;overflow-wrap:anywhere}
+.bitmap-grid{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:4px;max-width:480px}.bitmap-grid button{aspect-ratio:1;padding:0;border-radius:3px;background:#edf1e8;border:1px solid #c4d0be;font:10px var(--mono)}.bitmap-grid button[aria-pressed=true]{background:#3c725b;color:#fff;border-color:#3c725b}.bitmap-grid button:hover{outline:2px solid #aa7f2e;outline-offset:0}
+.state-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:20px}.state-grid>div{border-top:2px solid var(--c-data);background:var(--code-bg);padding:16px}.state-grid small{font-size:11px;color:var(--muted);display:block;margin-bottom:8px}.state-grid output{display:block;font-size:14px}
+.source-link{color:var(--c-data);text-decoration:underline;text-decoration-color:#b7c9b8}.page-foot{font-size:11px;padding-top:28px}.skip-link{position:fixed;top:-80px;left:20px;padding:12px 20px;background:var(--panel);z-index:100}.skip-link:focus{top:12px}#reading-progress{position:fixed;top:0;left:0;height:3px;background:var(--c-data);width:0;z-index:100;pointer-events:none}
+.drill,.calc,.stepper{box-shadow:none;border-color:#c7d2c4;padding:22px;background:var(--panel)}.stepper .st-caption{font-size:14px;line-height:1.8}.topbar-links{white-space:nowrap}
+@media(min-width:1100px){.content{padding-right:10px}}
+@media(max-width:1000px){.layout{grid-template-columns:200px minmax(0,1fr);gap:30px;padding:24px}.topbar-inner{padding:14px 24px}.toc{font-size:11px}.tbl{min-width:560px}.brand-sub{display:none}}
+@media(max-width:760px){.layout{display:block;padding:18px 16px 60px}.toc{position:static;max-height:200px;overflow:auto;padding:14px;margin-bottom:24px;background:#ecefe6;border:1px solid var(--border);border-radius:8px}.toc a{padding:4px 10px}.topbar-inner{padding:12px 16px}.brand{font-size:13px}.topbar-links{font-size:11px;gap:12px}.hero{padding-top:24px}h1{font-size:42px}.hero-lead{font-size:16px}.hero-facts{gap:24px}h2{font-size:23px}h3{font-size:19px}.lab{padding:18px}.grid2,.state-grid{grid-template-columns:1fr}.lab-controls{gap:10px}.field-grid{gap:10px}.bitmap-grid{gap:3px}.drill,.calc,.stepper{padding:12px}.meta-line{overflow-wrap:anywhere}}
+@media print{.topbar,.toc,#reading-progress,.skip-link{display:none}.layout{display:block;padding:0}.hero{break-after:page}body{background:#fff;font-size:11pt}.lab{break-inside:avoid;box-shadow:none}pre,.tbl{font-size:8pt}.content{max-width:none}.table-scroll{overflow:visible}a{color:inherit}.subsec{break-inside:auto}}
+/* Original drill now uses semantic buttons. */
+.dcell,.gcell,.fcell,.scell{text-align:center;min-width:0;font:inherit}.dcell .nm,.dcell .ds{display:block}.bits-bar .seg{font:inherit;text-align:center;min-width:0}.term{cursor:help}
+
+/* Diagrams use normal text layout: no scaled SVG labels or inherited text stroke. */
+.reading-diagram{padding:24px;background:var(--panel);border:1px solid var(--border);border-radius:10px;margin:24px 0;min-width:0}
+.diagram-title{font-size:17px;font-weight:650;line-height:1.6;margin-bottom:24px}
+.reading-diagram figcaption{border-top:1px solid var(--border);padding-top:16px;margin-top:24px;font-size:13px;line-height:1.75;color:var(--muted);text-align:left}
+.reading-diagram p{font-size:14px;line-height:1.8;margin:8px 0}.reading-diagram h4{font-size:16px;margin:0 0 12px}.reading-diagram h5{font-size:15px;line-height:1.6;margin:0 0 16px}.reading-diagram code{overflow-wrap:anywhere}
+.reading-diagram h4 small{display:block;color:var(--muted);font-size:13px;font-weight:400;margin-top:4px}
+.route-list{list-style:none;padding:0;margin:0}.route-list>li{display:grid;grid-template-columns:36px minmax(0,1fr);gap:16px;position:relative;padding-bottom:26px}.route-list>li:last-child{padding-bottom:0}.route-list>li:not(:last-child)::before{content:"";position:absolute;left:17px;top:36px;bottom:2px;border-left:1px solid #b9c7bc}
+.route-number{width:36px;height:36px;display:grid;place-items:center;background:var(--c-data-bg);color:var(--c-data);font:13px var(--mono);border-radius:50%}.route-list strong{display:block;font-size:16px}.route-list code{font-size:12px}
+.encoding-row+.encoding-row{margin-top:20px}.field-strip{display:grid;gap:8px}.field-strip-three{grid-template-columns:2fr 1.5fr 1fr}.field-strip-four{grid-template-columns:1.5fr 1fr 1.5fr 1fr}
+.encoded-field{padding:16px 12px;min-width:0;border:1px solid var(--border);border-top:3px solid var(--border);border-radius:5px;background:var(--code-bg)}.encoded-field strong,.encoded-field span,.encoded-field small{display:block;overflow-wrap:anywhere}.encoded-field strong{font-size:14px;line-height:1.6;font-weight:600}.encoded-field span{font:12px/1.8 var(--mono);margin-top:6px}.encoded-field small{font-size:12px;line-height:1.7;color:var(--muted);margin-top:4px}
+.encoded-field.size{border-top-color:var(--c-meta)}.encoded-field.cluster{border-top-color:var(--c-ctrl)}.encoded-field.group{border-top-color:#3876a8}.encoded-field.index{border-top-color:var(--c-frozen)}
+.encoding-change{padding:16px 0;margin:12px 0!important;color:var(--muted)}.formula-block{border-top:1px solid var(--border);margin-top:24px;padding-top:16px}.formula-block>span{display:block;font-size:12px;color:var(--muted);margin-bottom:8px}.formula-block>code{display:block;white-space:normal;overflow-wrap:anywhere;font-size:13px;line-height:1.8;padding:12px}
+/* One task per scene, with an explicit reading order. */
+.scene-nav{display:flex;gap:8px;flex-wrap:wrap;padding-bottom:20px;border-bottom:1px solid var(--border);margin-bottom:24px}.scene-nav button{font-size:13px;padding:8px 12px;min-height:38px;background:transparent}.scene-nav button[aria-current=step]{background:var(--c-data);border-color:var(--c-data);color:#fff;font-weight:600}
+.scene-panel{padding-bottom:12px}.scene-panel[hidden]{display:none}.scene-heading{margin:0 0 24px}.scene-index{font:12px/1.5 var(--mono);color:var(--muted)}.scene-heading h5{font-size:20px;line-height:1.6;margin:8px 0 0;font-weight:600}
+.scene-pair{display:grid;grid-template-columns:1fr 1fr;gap:16px}.scene-node{border:1px solid var(--border);border-radius:7px;background:var(--panel);padding:20px;min-width:0}.scene-node>small{display:block;color:var(--muted);font-size:13px;margin-bottom:10px}.scene-node>strong{display:block;font-size:19px;font-weight:600;line-height:1.65;overflow-wrap:anywhere}.scene-node>span{display:block;font-size:14px;color:var(--muted);margin-top:8px}
+.scene-result{border-left:3px solid var(--c-data);background:var(--c-data-bg);padding:18px 20px;margin:20px 0 0;min-width:0}.scene-result>span{display:block;color:var(--muted);font-size:12px;margin-bottom:6px}.scene-result>strong{display:block;font-size:17px;font-weight:600;line-height:1.6;overflow-wrap:anywhere}.scene-result p,.scene-explanation{font-size:14px;line-height:1.85;margin:10px 0 0}
+.scene-node.st-hl,.scene-result.st-hl,.disk-route .st-on{border-color:var(--c-data);background:var(--c-data-bg)}
+.compact-facts{margin:20px 0 0;display:grid;gap:0}.compact-facts>div{display:grid;grid-template-columns:150px minmax(0,1fr);gap:16px;border-top:1px solid var(--border);padding:10px 0}.compact-facts dt{font:13px/1.85 var(--mono);color:var(--muted)}.compact-facts dd{margin:0;font-size:14px;overflow-wrap:anywhere}
+.size-options{display:flex;gap:8px;flex-wrap:wrap;list-style:none;margin:0;padding:16px}.size-options li{font:13px/1.5 var(--mono);border:1px solid var(--border);padding:6px 10px;border-radius:4px}.size-options li.chosen{border-color:var(--c-data);color:var(--c-data);background:var(--c-data-bg)}
+.calculation{list-style:none;padding:0;margin:0}.calculation li{padding:12px 0;border-bottom:1px solid var(--border)}.calculation li:last-child{border-bottom:0;padding-bottom:0}.calculation span{display:block;font-size:13px;color:var(--muted);margin-bottom:6px}.calculation code{font-size:15px;background:transparent;border:0;padding:0;overflow-wrap:anywhere}.calculation-total strong{font:600 18px/1.7 var(--mono);overflow-wrap:anywhere}
+.disk-route{list-style:none;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0}.disk-route li{border:1px solid var(--border);border-top:3px solid var(--border);padding:16px;border-radius:5px;min-width:0}.disk-route small,.disk-route strong,.disk-route span{display:block}.disk-route small{font-size:12px;color:var(--muted);margin-bottom:10px}.disk-route strong{font:600 16px/1.7 var(--mono);overflow-wrap:anywhere}.disk-route span{font-size:13px;color:var(--muted);margin-top:8px}
+.stepper .stage{padding-bottom:20px;margin-bottom:20px}.stepper .st-caption{min-height:0;font-size:15px;line-height:1.9;padding:0}.stepper .st-note{font-size:12px;line-height:1.8;overflow-wrap:anywhere;margin:12px 0 20px}.stepper .st-progress{font-variant-numeric:tabular-nums}.stepper .st-hint{font-size:12px;line-height:1.8}
+/* Authored relationships replace the previous disconnected label clouds. */
+.model-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}.model-box{padding:18px;background:var(--code-bg);border-radius:6px;min-width:0}.model-box ul{padding-left:20px;font-size:14px;line-height:1.85;margin:12px 0 0}.model-box li+li{margin-top:8px}.relationship-note{border-left:3px solid var(--c-data);font-size:14px;line-height:1.85;margin:20px 0;padding:4px 16px}
+.module-stack{margin:24px 0 0;padding-left:24px}.module-stack>li{padding:12px 0 12px 8px;border-top:1px solid var(--border)}.module-stack>li>strong{font-size:15px}.module-stack p{margin-bottom:0}
+.tree-root{border-bottom:2px solid var(--c-data);padding-bottom:14px;display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}.tree-root strong{font:600 18px var(--mono)}.tree-root span{font-size:13px;color:var(--muted)}
+.component-list{margin:0}.component-list>div{display:grid;grid-template-columns:145px minmax(0,1fr);gap:20px;padding:14px 0;border-bottom:1px solid var(--border)}.component-list dt{font:600 14px/1.8 var(--mono);overflow-wrap:anywhere}.component-list dd{font-size:14px;line-height:1.8;margin:0}.component-list .component-expanded{background:var(--c-data-bg);padding:14px 12px;margin:0 -12px}.tree-branch{border-left:2px solid #b9c7bc;margin:20px 0 0 16px;padding:8px 0 0 24px}.allocator-grid{display:grid;grid-template-columns:1.5fr 1fr;gap:16px}
+.state-list{margin:0}.state-list>div+div{border-top:1px solid var(--border);padding-top:10px;margin-top:10px}.state-list dt{font:13px/1.75 var(--mono);overflow-wrap:anywhere}.state-list dd{font-size:13px;line-height:1.8;color:var(--muted);margin:4px 0 0}
+.operation-lanes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}.operation-lane{min-width:0}.operation-lane h4{border-bottom:2px solid var(--c-data);padding-bottom:12px}.operation-lane .lane-goal{font-size:13px;color:var(--muted);min-height:3.6em}.operation-lane ol{padding-left:22px;margin:16px 0 0}.operation-lane li{font-size:14px;line-height:1.8;padding:0 0 16px 4px}.operation-lane strong,.operation-lane span{display:block}.operation-lane strong{font-size:14px;overflow-wrap:anywhere}.operation-lane span{margin-top:6px;color:var(--muted);font-size:13px}
+/* Dense controls retain readable text, with horizontal scrolling only inside bit diagrams. */
+.bits{max-width:100%;min-width:0}.bits-bar{overflow:visible;min-width:640px;margin:8px 0}.bits-scroll{overflow-x:auto;padding:6px 4px;scrollbar-width:thin}.bits-bar .seg{min-width:90px;transform:none!important;padding:14px 8px;box-sizing:border-box}.bits-bar .seg .sname{font-size:13px;line-height:1.6;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}.bits-bar .seg .sbits,.bits-bar .seg .sval{font-size:12px;line-height:1.8}.bits-flex{min-width:0}.bits-hex{font-size:16px;overflow-wrap:anywhere}.bits-calc,.bits-detail{font-size:14px;line-height:1.9;overflow-wrap:anywhere}
+.filegrid{grid-template-columns:repeat(16,minmax(0,1fr));max-width:100%;gap:4px}.filegrid .fcell{padding:0;font:13px/1 var(--mono);min-height:30px;aspect-ratio:1}.groupband{gap:8px;max-width:100%}.groupband .gcell{flex:1 0 96px;padding:12px 8px;min-height:80px;font:13px/1.7 var(--mono)}.groupband .gcell strong,.groupband .gcell span{display:block;font-size:13px}.dirgrid{gap:12px}.dirgrid .dcell{width:auto;min-width:120px;padding:16px 12px;flex:1 0 120px;transform:none}.dirgrid .dcell .nm{font-size:15px}.dirgrid .dcell .ds{font-size:13px;line-height:1.7;margin-top:6px}.dirgrid .metacell{flex-basis:100%}
+.drill-stage{animation:none;min-height:0}.drill-info{font-size:14px;line-height:1.85}.bitmap-grid{max-width:512px;gap:5px}.bitmap-grid button{font-size:0;min-height:0;border-radius:2px}.bitmap-selection{display:block;font:13px/1.8 var(--mono);margin-top:12px;color:var(--fg)}.bitmap-legend{font-size:13px;margin:0 0 16px!important}.bitmap-legend .key{display:inline-block;width:12px;height:12px;border:1px solid #c4d0be;vertical-align:-1px;margin-right:6px;background:#edf1e8}.bitmap-legend .key.used{background:#3c725b;border-color:#3c725b;margin-left:16px}
+@media(max-width:1050px){.operation-lanes{grid-template-columns:1fr}.operation-lane+.operation-lane{border-top:1px solid var(--border);padding-top:20px}.operation-lane .lane-goal{min-height:0}.operation-lane ol{display:grid;grid-template-columns:1fr 1fr;gap:0 30px}}
+@media(max-width:680px){.reading-diagram{padding:18px}.diagram-title{font-size:16px;margin-bottom:20px}.route-list>li{gap:12px}.field-strip-three,.field-strip-four{grid-template-columns:1fr 1fr}.encoded-field{padding:14px 12px}.model-pair,.allocator-grid,.scene-pair{grid-template-columns:1fr}.scene-heading h5{font-size:18px}.scene-node{padding:16px}.scene-node>strong{font-size:17px}.compact-facts>div{grid-template-columns:1fr;gap:4px}.disk-route{grid-template-columns:1fr}.disk-route li{padding:12px 16px}.disk-route small{margin-bottom:4px}.component-list>div{grid-template-columns:1fr;gap:4px}.tree-branch{margin-left:8px;padding-left:16px}.operation-lane ol{display:block}.scene-nav{gap:6px}.scene-nav button{font-size:12px;padding:8px 10px}.filegrid{grid-template-columns:repeat(8,minmax(0,1fr))}.filegrid .fcell{min-height:32px;font-size:14px}.field-grid{grid-template-columns:1fr}.route-list code{font-size:12px}.lab .lab-head strong{font-size:18px}.bitmap-grid{gap:4px}.bits-hex{font-size:14px}.scene-result>strong{font-size:16px}}
+@media print{.scene-nav,.st-btns,.st-hint{display:none}.scene-panel[hidden]{display:block!important;margin-top:24px}.scene-node,.scene-result,.reading-diagram{break-inside:avoid}.operation-lanes{display:block}.operation-lane{margin-top:20px}.bits-scroll{overflow:visible}.bits-bar{min-width:0}.bits-bar .seg{min-width:0}.reading-diagram{background:#fff}.scene-panel{border-bottom:1px solid var(--border);padding-bottom:20px}.reading-diagram figcaption{font-size:10pt}}
+
+.bits-bar .seg .sval{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}.hexline{line-height:1.9}.state-grid small{font-size:12px}.group-limit{flex:1 0 120px;padding:12px;font:13px/1.7 var(--mono);color:var(--muted)}.group-limit strong,.group-limit span{display:block}
+@media(max-width:760px){.topbar-inner{flex-wrap:wrap;gap:8px 16px}.topbar-links{font-size:12px;flex-wrap:wrap}.toc{font-size:12px}}
+
+/* Visual algorithms: connectors, branch labels and explicit transaction boundaries. */
+.process-diagram .diagram-title{margin-bottom:24px}.flow-steps{list-style:none;padding:0;margin:0;counter-reset:flow-step}.flow-steps>li{counter-increment:flow-step;position:relative;margin:0 0 30px;padding:16px 20px 16px 56px;border:1px solid var(--border);border-radius:6px;background:var(--panel);min-width:0}.flow-steps>li::before{content:counter(flow-step);position:absolute;left:18px;top:17px;font:600 14px/1.8 var(--mono);color:var(--c-data)}.flow-steps>li:not(:last-child)::after{content:"↓";position:absolute;left:25px;bottom:-28px;height:24px;line-height:24px;font-size:20px;color:#647c6b}.flow-steps>li:last-child{margin-bottom:0}.flow-steps>li>strong{font-size:15px;line-height:1.7;font-weight:600;overflow-wrap:anywhere}.flow-steps>li>p{font-size:14px;line-height:1.85;margin:6px 0 0}.diagram-note{font-size:13px!important;color:var(--muted);line-height:1.85!important;margin:20px 0 0!important}
+.diagram-start,.decision-question{padding:16px 20px;border:2px solid #648c74;border-radius:8px;background:var(--c-data-bg);font-size:15px;line-height:1.8;font-weight:600;text-align:center;overflow-wrap:anywhere}.choice-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:20px;margin:24px 0 0;align-items:start}.choice-path{min-width:0;padding-top:12px;border-top:2px solid #b4c4b5}.choice-condition{font-size:14px;line-height:1.8;min-height:3.6em;color:var(--c-data);font-weight:600;text-align:center}.connector-label{display:block;text-align:center;font-size:20px;line-height:1.5;color:#647c6b;margin:8px 0}.choice-result{border:1px solid var(--border);border-radius:6px;padding:16px;background:var(--code-bg);font-size:14px;line-height:1.85;overflow-wrap:anywhere}
+.bitmap-word-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.bitmap-word-row>div{border:1px solid #b9c8b7;border-top:3px solid var(--c-data);padding:18px 12px;background:var(--c-data-bg);text-align:center;min-width:0}.bitmap-word-row strong{font:600 15px/1.8 var(--mono)}.bitmap-word-row span{display:block;font-size:12px;line-height:1.7;margin-top:8px;color:var(--muted)}.diagram-equation{margin:20px 0 0;padding:16px;background:var(--code-bg);line-height:1.8}.diagram-equation strong{display:block;font:600 16px/1.8 var(--mono)}.diagram-equation span{display:block;font-size:13px;color:var(--muted);margin-top:8px}
+.priority-track{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:22px;margin:20px 0 0}.priority-level{border:1px solid var(--border);background:var(--code-bg);padding:16px 10px;text-align:center;min-width:0;position:relative}.priority-level:first-child{border-color:var(--c-data);background:var(--c-data-bg)}.priority-level:not(:last-child)::after{content:"→";position:absolute;right:-19px;top:28px;font-size:18px;color:#647c6b}.priority-level strong{display:block;font:600 15px/1.6 var(--mono)}.priority-level span,.priority-level small{display:block;font-size:12px;line-height:1.8;margin-top:8px}.priority-level small{color:var(--muted)}.flow-join{text-align:center;font-size:14px;line-height:1.8;padding:20px 0;color:var(--c-data)}
+.transaction-boundary{padding:18px;border:2px solid var(--c-data);border-radius:8px;background:#f6faf4}.transaction-label{display:block;text-align:center;font-size:14px;font-weight:600;color:var(--c-data);padding-bottom:16px}.change-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.change-grid>div{border:1px solid var(--border);border-radius:5px;padding:16px;background:var(--panel);min-width:0}.change-grid strong{font-size:14px}.change-grid p{font-size:13px;margin-bottom:0}
+.comparison-lanes,.occupancy-compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}.comparison-lanes>section,.occupancy-compare>section{min-width:0}.comparison-lanes h4,.occupancy-compare h4{padding-bottom:12px;border-bottom:2px solid #b4c4b5}.comparison-lanes .flow-steps>li{padding-left:44px}.comparison-lanes .flow-steps>li::before{left:14px}.comparison-lanes .flow-steps>li::after{left:20px}.occupancy-bar{height:28px;border:1px solid #b9c8b7;border-radius:4px;background:#edf1e8;overflow:hidden;margin:16px 0 12px}.occupancy-bar>span{display:block;height:100%;background:#3c725b}.occupancy-compare>section>strong{font:600 14px/1.8 var(--mono)}
+.pool-box{border:1px solid var(--border);border-radius:6px;padding:16px;background:var(--code-bg);margin:12px 0}.pool-box strong{display:block;font:13px/1.8 var(--mono);overflow-wrap:anywhere}.pool-box span{display:block;padding:8px 12px;margin:10px 0 0;border:1px solid var(--border);background:var(--panel);font-size:13px}.pool-box .pool-selected{border-color:var(--c-data);background:var(--c-data-bg)}.frozen-pool{border-color:#a7833f;background:var(--c-frozen-bg)}
+@media(max-width:680px){.choice-grid,.comparison-lanes,.occupancy-compare{grid-template-columns:1fr}.choice-condition{min-height:0}.choice-path{padding-top:16px}.bitmap-word-row,.change-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.priority-track{grid-template-columns:1fr;gap:28px}.priority-level{padding:14px 16px;text-align:left;display:grid;grid-template-columns:80px minmax(0,1fr);gap:4px 12px;align-items:baseline}.priority-level span{margin-top:0}.priority-level small{grid-column:2;margin-top:0}.priority-level:not(:last-child)::after{content:"↓";left:22px;right:auto;top:auto;bottom:-27px}.transaction-boundary{padding:12px}.change-grid>div{padding:12px}.flow-steps>li{padding:16px 16px 16px 44px}.flow-steps>li::before{left:14px}.diagram-equation strong{font-size:14px}}
+@media print{.process-diagram{break-inside:auto}.flow-steps>li,.choice-path{break-inside:avoid}.choice-grid{grid-template-columns:1fr 1fr}.priority-track{grid-template-columns:repeat(4,minmax(0,1fr))}}
+
+/* Executable spatial models: objects in RAM, byte ranges on disk, persistent keys. */
+.execution-figure{padding:22px;overflow:visible}.execution-heading{display:flex;flex-direction:column;gap:6px;margin-bottom:18px}.execution-heading>strong{font-size:16px;line-height:1.7}.execution-heading>span{font-size:12px;color:var(--muted)}.execution-controls{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:end;padding-bottom:16px;border-bottom:1px solid var(--border)}.execution-controls label{font-size:12px;color:var(--muted);min-width:0;max-width:100%}.execution-mode{font-family:inherit;font-size:13px;width:auto;display:block;max-width:100%;padding:8px}.execution-buttons{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.execution-buttons button{font-size:12px;padding:7px 10px}.execution-progress{font:12px var(--mono);min-width:42px;text-align:center}.execution-timeline{display:flex;gap:5px;flex-wrap:wrap;margin:16px 0}.execution-timeline button{font-size:11px;padding:7px 9px;background:var(--code-bg);border-color:transparent}.execution-timeline button[aria-current=step]{color:#fff;background:var(--c-data)}
+.execution-operation{border-left:3px solid #a7792d;background:#faf1de;padding:12px 16px;margin:16px 0 20px;min-height:85px}.execution-operation strong,.execution-operation span{display:block}.execution-operation strong{font-size:15px;line-height:1.7;font-weight:600}.execution-operation span{font-size:13px;line-height:1.8;margin-top:6px;color:#665238}.machine-columns{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);gap:18px;align-items:start}.state-zone{border:1px solid #b9c5b9;border-radius:7px;background:#f8faf5;padding:16px;min-width:0;margin-bottom:16px}.state-zone>h5{font-size:14px;line-height:1.8;font-weight:600;margin:0 0 16px;border-bottom:2px solid #829880;padding-bottom:10px}.state-subsystem{margin-top:18px;min-width:0}.state-subsystem h6,.disk-slot h6,.group-slab h6,.read-device h6{font:12px/1.8 var(--mono);margin:0 0 10px;color:#4e5e51;overflow-wrap:anywhere}.state-field{display:flex;flex-direction:column;gap:4px;border-bottom:1px solid #dce3d7;padding:8px 0;min-width:0}.state-field>span{font-size:11px;color:var(--muted);line-height:1.7}.state-field>strong{font:12px/1.9 var(--mono);font-weight:500;overflow-wrap:anywhere}.state-changed{background:#fff0c9!important;border-color:#cba04c!important}.state-changed strong{color:#65450e}.level-collections{display:grid;gap:6px}.level-bucket{display:grid;grid-template-columns:68px minmax(0,1fr);gap:8px;padding:8px;border:1px solid var(--border);background:#fffefa;min-height:42px;align-items:center}.level-bucket>strong{font:12px var(--mono)}.level-bucket>div{display:flex;gap:5px;flex-wrap:wrap;min-width:0}.level-bucket.bucket-scanned{border:2px solid #ab7a26;padding:7px;background:#fff5df}.object-token{display:inline-block;border:1px solid #b7c8b9;border-radius:4px;background:#e8f0e9;padding:3px 7px;font:11px/1.7 var(--mono);white-space:normal;overflow-wrap:anywhere}.object-token.token-selected{border-color:#ba8a34;background:#ffefc7;color:#66460e}.empty-set{font:15px var(--mono);color:#869282}.set-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--border);font-size:12px;min-height:44px}.set-row>strong{font:11px/1.8 var(--mono);margin-right:4px;overflow-wrap:anywhere}
+.word-groups{display:grid;grid-template-columns:1fr 1fr;gap:10px}.word-group{border:1px solid #c7d2c2;border-radius:4px;padding:8px;background:#fffefa;min-width:0}.word-group>span{display:block;font:10px/1.8 var(--mono);color:#657363;margin-bottom:6px}.word-bits{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:3px}.bit-cell{display:block;aspect-ratio:1;background:#e5e9df;border:1px solid #c9d3c2;border-radius:1px;min-width:0}.bit-used{background:#44745d;border-color:#44745d}.bit-selected{outline:2px solid #c48c24;outline-offset:1px;position:relative;z-index:1}.bit-new{background:#e6ad43;border-color:#a5761e}.physical-slots{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:3px;margin:14px 0}.file-ruler{display:flex;gap:4px;align-items:stretch;border:1px solid #adbca9;padding:8px;background:#fffefa;overflow:hidden}.file-ruler>span{display:flex;align-items:center;font:10px var(--mono);padding:4px;color:#7a8876;min-width:0}.file-ruler>strong{display:block;min-width:90px;text-align:center;padding:12px 8px;font:600 12px var(--mono);border:2px solid #66845f;background:#e7efe0}.file-ruler small{display:block;font:10px/1.7 var(--mono);margin-top:6px}.file-ruler .region-hole{border-style:dashed;background:#f1f2ed}
+.state-transfer{text-align:center;padding:0 8px;margin:10px 0;color:#7e8978}.state-transfer>span{display:block;font-size:24px;line-height:1.2}.state-transfer>strong{display:block;font-size:12px;line-height:1.8;font-weight:500}.state-transfer.transfer-active{color:#9e6b16;background:#fff1d2;border-radius:5px;padding:10px}.kv-store{border:1px solid #c4d0bf;border-radius:5px;background:#fffefa;overflow:hidden}.kv-row{display:grid;grid-template-columns:minmax(70px,.9fr) 15px minmax(0,1.4fr);gap:8px;padding:10px;border-bottom:1px solid #e0e6db;align-items:start}.kv-row:last-child{border-bottom:0}.kv-row>span{font:11px/1.8 var(--mono);overflow-wrap:anywhere}.kv-row>b{font-size:14px;color:#6e8168}.kv-row>strong{font:12px/1.8 var(--mono);font-weight:500;overflow-wrap:anywhere}.execution-legend{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;font-size:11px;color:var(--muted);margin:8px 0}.execution-legend>span{display:inline-block;width:11px;height:11px;border:1px solid #b7c5b1}.dot-old{background:#44745d}.dot-new{background:#e6ad43}.dot-empty{background:#e5e9df}.execution-boundary{font-size:12px!important;line-height:1.85!important;color:var(--muted);border-top:1px solid var(--border);padding-top:12px;margin:16px 0 0!important}
+.byte-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin:8px 0 14px;min-width:0}.byte-cell{border:1px solid #7c9b7c;border-radius:3px;background:#e2ece0;padding:8px 4px;min-width:0;text-align:center}.byte-cell small{display:block;font:9px/1.6 var(--mono);color:#5d735b}.byte-cell strong{display:block;font:600 18px/1.7 var(--mono);color:#28513a}.byte-cell.byte-outside{background:#f0f1eb;border-style:dashed;border-color:#c7d0c2}.byte-cell.byte-outside strong{color:#90998c}.byte-cell.byte-new{background:#ffebbb;border:2px solid #bf8731;padding:7px 3px}.byte-cell.byte-new strong{color:#83561a}.disk-slot,.group-slab{padding:12px;border:1px solid #b9c9b3;background:#fffefa;border-radius:5px;margin-bottom:12px;min-width:0}.disk-slot.slot-reserved{border:2px solid #b48c43;padding:11px}.disk-slot.slot-reusable{border-style:dashed}.group-slab>span{font-size:11px;color:var(--muted)}.object-links{display:flex;gap:8px;align-items:stretch;flex-wrap:wrap;margin-bottom:16px}.memory-object{border:1px solid #9db599;background:#edf4e8;padding:10px;flex:1;min-width:95px}.memory-object strong,.memory-object span{display:block;font:11px/1.8 var(--mono);overflow-wrap:anywhere}.memory-object span{margin-top:6px}.reference-arrow{display:flex;align-items:center;justify-content:center;font-size:11px;min-width:20px;color:#64805d}.empty-object{border:1px dashed #bac7b4;color:#8b9585;font-size:12px;padding:12px}.commit-switch{display:flex;gap:10px;padding:12px;align-items:center;margin-top:12px;border:1px solid #c2ccbb;font-size:12px;background:#f0f2eb}.commit-switch>span{font-size:20px;color:#8a9682}.commit-switch>strong{font-weight:500}.commit-switch.switch-published{border-color:#a57b2e;background:#fff1ca}.switch-published>span{color:#a57b2e}.read-devices{max-width:560px;margin:auto}.remote-memory{max-width:560px;margin:auto}.dead-process{min-height:180px;display:flex;flex-direction:column;justify-content:center;text-align:center;border:2px dashed #b3bcb0;background:#f0f1ed;padding:20px;color:#727c6d}.dead-process>strong{font-size:20px}.dead-process>span{font-size:12px;line-height:1.9;margin-top:16px}.restart-cycle{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:center;margin-top:14px;font-size:12px;color:#63775b}.restart-cycle>span{border:1px solid #becbb6;background:#fffefa;padding:6px 10px;border-radius:4px}
+@media(max-width:1050px){.machine-columns{grid-template-columns:1fr}.state-zone{padding:16px}.word-groups{grid-template-columns:repeat(4,minmax(0,1fr))}.word-bits{gap:3px}.execution-figure{padding:18px}.file-ruler>span{flex:1}.physical-slots{max-width:560px}.execution-operation{min-height:0}}
+@media(max-width:680px){.word-groups{grid-template-columns:1fr 1fr}.execution-controls{display:block}.execution-mode{width:100%;font-size:13px}.execution-buttons{margin-top:12px}.execution-buttons button{padding:8px 10px}.execution-timeline button{font-size:11px;padding:8px}.state-zone{padding:12px}.machine-columns{gap:0}.execution-figure{padding:14px}.execution-operation{padding:12px}.file-ruler>span:first-child,.file-ruler>span:last-child{display:none}.kv-row{grid-template-columns:minmax(65px,.9fr) 12px minmax(0,1.3fr);gap:5px;padding:8px}.level-bucket{grid-template-columns:58px minmax(0,1fr)}.byte-cell strong{font-size:17px}.execution-boundary{font-size:12px!important}}
+@media print{.execution-controls,.execution-timeline{display:none}.machine-columns{grid-template-columns:1fr 1fr}.state-zone{break-inside:avoid}.word-groups{grid-template-columns:1fr 1fr}.execution-canvas{print-color-adjust:exact;-webkit-print-color-adjust:exact}.execution-operation{min-height:0}}
+
+.group-slab.region-hole{border:2px dashed #aab4a3;background:#f1f2ed}.group-slab.region-hole .byte-cell{border-style:dashed}
+
+</style>
+</head>
+<body><a class="skip-link" href="#main">跳到正文</a><div id="reading-progress" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand"><span class="brand-mark">▤</span>Chunk Engine <span class="brand-sub">(Rust) · 3FS 交互式源码解析</span></div>
+    <nav class="topbar-links">
+      <a href="../chunk_engine.md">← 返回文字版</a>
+      <a href="../overview.md">模块总览</a>
+    </nav>
+  </div>
+</header>
+
+<div class="layout">
+<nav class="toc" id="toc" aria-label="章节导航"><div class="toc-title">本章目录</div></nav>
+
+<main class="content" id="main">
+<noscript><div class="nojs">JavaScript 已禁用：本文档仍可完整阅读——所有推演旁白以列表形式呈现，仅分步动画与计算器不可用。</div></noscript>
+
+<div class="hero"><div class="eyebrow">3FS ENGINEERING NOTES / 01</div><h1>让一个 Chunk<br>在磁盘上安家。</h1><p class="hero-lead">从 64 位地址到两阶段提交，拆开 3FS 本地存储引擎的每一层。</p><div class="hero-facts"><span><strong>11</strong> 容量档位</span><span><strong>256</strong> 槽位 / group</span><span><strong>2</strong> 阶段更新</span></div><a class="start-link" href="#sec-2-1">从磁盘布局开始 ↘</a></div>
+<p class="meta-line">
+  storage target 的本地持久化引擎 · Rust 实现，经 <a href="#sec-5-1" class="src-ref">CXX 桥</a>供 C++ 调用 ·
+  源码基准 <code>origin/main · 22fca04</code> · 复核 2026-10-24 ·
+  配套文字版 <a href="../chunk_engine.md">chunk_engine.md</a>
+</p>
+
+<!-- ============================================================ -->
+<section id="sec-0">
+<h2>0. 使用导读</h2>
+<p>这份文档与 <a href="../chunk_engine.md">chunk_engine.md</a> 讲同一套源码，但把「实现原理」做成了<strong>可操作的推演</strong>：你可以逐层下钻磁盘布局、亲手拼一个定位编码、一步步看数据落盘。概念与结论仍在文字版，机制细节在这里。</p>
+
+<h4>交互控件</h4>
+<div class="grid2">
+  <div class="note">分步推演（stepper）：点「下一步」或用键盘 <span class="kbd">←</span> <span class="kbd">→</span> 逐步走；圆点可跳步，「重播」回到第一步。每步旁白说明<strong>触发条件 → 动作 → 不变量</strong>。</div>
+  <div class="note">下钻图 / 计算器：直接点击图中对象。例如点目录名进入该目录、点位段查看掩码含义。</div>
+</div>
+<p>带虚线下划线的<span class="term" data-tip="例如：cluster —— chunkSize 目录内的数据文件，一个目录恰好 256 个，文件名是两位十六进制（00…FF）。">术语</span>悬停可看解释。</p>
+
+<h4>色彩语义（全站统一）</h4>
+<div class="legend">
+  <span class="li"><span class="sw" style="background:var(--c-data)"></span>蓝 · 数据流 / 磁盘数据 / group 字段</span>
+  <span class="li"><span class="sw" style="background:var(--c-ctrl)"></span>绿 · 控制流 / 分配动作 / cluster 字段</span>
+  <span class="li"><span class="sw" style="background:var(--c-err)"></span>红 · 错误路径</span>
+  <span class="li"><span class="sw" style="background:var(--c-meta)"></span>紫 · 元数据 / size 字段</span>
+  <span class="li"><span class="sw" style="background:var(--c-frozen)"></span>黄 · 冻结 / 中间态 / index 字段</span>
+  <span class="li"><span class="sw" style="background:var(--c-step);border-color:#9a6700"></span>高亮黄 · 当前步骤</span>
+</div>
+</section>
+
+<!-- ============================================================ -->
+<section id="sec-1">
+<h2>1. 模块定位与职责</h2>
+<p>Chunk Engine 是 3FS storage 服务每个 target 的<strong>本地持久化引擎</strong>：协议层逻辑（chunk 锁、链式转发）在 C++ 侧 <code>StorageOperator</code>，Rust 侧负责数据落盘、元数据持久化，并在 update_chunk 内校验版本和 expected_tag。</p>
+
+<figure class="reading-diagram" aria-labelledby="architecture-caption">
+<div class="diagram-title">从应用请求到本地持久化</div>
+<ol class="route-list">
+<li><span class="route-number">01</span><div><strong>FUSE / UsrbIo</strong><p>应用提交读写请求，客户端将请求发送到 Storage。</p></div></li>
+<li><span class="route-number">02</span><div><strong>StorageOperator · C++</strong><p>取得 chunk 锁，编排本地写入与链式转发。</p><code>src/storage/service/StorageOperator.cc</code></div></li>
+<li><span class="route-number">03</span><div><strong>ChunkEngine::update / commit</strong><p>经 CXX 桥调用 Rust，传递 UpdateReq 与 WritingChunk。</p><code>src/storage/store/ChunkEngine.cc</code></div></li>
+<li><span class="route-number">04</span><div><strong>Engine · Rust</strong><p><code>update_chunk</code> 写数据与 writing 日志；<code>commit_chunk</code> 原子发布元数据。</p><code>src/storage/chunk_engine/src/core/engine.rs</code></div></li>
+</ol><figcaption id="architecture-caption">图 1-1 · C++ 编排协议，Rust 管理本地数据、元数据与分配器；两侧都有版本相关校验。</figcaption></figure>
+
+<div class="table-scroll"><table class="tbl">
+<tr><th>两侧分工</th><th>职责</th><th>代码依据</th></tr>
+<tr><td>C++ StorageOperator</td><td>chunk 级锁、链式转发、版本校验等<strong>协议层</strong>逻辑</td><td class="src-ref">src/storage/service/</td></tr>
+<tr><td>Chunk Engine（本模块）</td><td>chunk 数据落盘（cluster 文件）+ 元数据持久化（RocksDB）+ 空间分配/回收</td><td class="src-ref">src/storage/chunk_engine/</td></tr>
+</table></div>
+</section>
+
+<!-- ============================================================ -->
+<section id="sec-2">
+<h2>2. 静态视图：磁盘布局与核心数据结构</h2>
+<p class="lead">Chunk Engine 的东西分布在两个世界：<strong>磁盘上的持久化文件</strong>与<strong>进程内存中的运行时结构</strong>。本章先建立磁盘空间感（2.1、2.2），再展开内存中的数据结构（2.3–2.6）。</p>
+
+<!-- ---------------- 2.1 ---------------- -->
+<section class="subsec" id="sec-2-1">
+<h3>2.1 磁盘布局总览 <span class="badge blue">交互 · 下钻</span></h3>
+<p>磁盘上只有两类东西：<code>meta/</code>（RocksDB 元数据）和 11 个 chunkSize 目录（数据文件）。<strong>group 不是独立文件</strong>——它是 cluster 文件内一段逻辑空间，用 <code>fallocate</code> 预留、<code>PUNCH_HOLE</code> 归还。下面这张图可以从 target 根目录一路点进 chunk 槽位：</p>
+
+<div class="drill" id="drill-disk">
+  <div class="drill-head">
+    <div class="crumbs" id="drill-crumbs"></div>
+    <button class="drill-back" id="drill-back" type="button">↑ 上移一层</button>
+  </div>
+  <div class="drill-stage" id="drill-stage"></div>
+  <div class="drill-info" id="drill-info"></div>
+</div>
+
+<h4>磁盘层级（从大到小）</h4>
+<div class="table-scroll"><table class="tbl">
+<tr><th>层级</th><th>例子</th><th>大小</th><th>数量</th><th>代码</th></tr>
+<tr><td>chunkSize 目录</td><td><code>512KiB/</code></td><td>—</td><td>11 种<span class="nw">（64KiB…64MiB）</span></td><td class="src-ref">types/constants.rs:8, alloc/allocators.rs:14-18</td></tr>
+<tr><td>cluster 文件</td><td><code>512KiB/03</code></td><td>按需 fallocate 增长，上限 chunkSize×256×2²⁴</td><td>每目录 256 个，文件名两位十六进制 <code>00…FF</code></td><td class="src-ref">file/clusters.rs:18,29-32</td></tr>
+<tr><td><span class="term" data-tip="cluster 文件内的逻辑分区，不是独立文件。分配=fallocate 预留，回收=PUNCH_HOLE 归还文件系统。">group</span>（逻辑分区）</td><td>group #42</td><td>chunkSize × 256</td><td>动态分配（24bit 编号，≤16,777,215）</td><td class="src-ref">types/group_id.rs:15,38-40</td></tr>
+<tr><td><span class="term" data-tip="group 内一个 chunkSize 大小的数据位置，由 GroupState 位图（2.3 节）记录占用。">chunk 槽位</span></td><td>槽 #17</td><td>chunkSize</td><td>每 group 256 个</td><td class="src-ref">types/group_state.rs</td></tr>
+</table></div>
+
+<h4>磁盘上实际存储的两类文件</h4>
+<div class="table-scroll"><table class="tbl">
+<tr><th>文件</th><th>内容</th><th>谁写</th></tr>
+<tr><td>chunk 数据文件（每 chunkSize 目录 256 个）</td><td>chunk 的实际数据字节——由 Position 直接算出偏移后 pwrite/pread</td><td class="src-ref">file/cluster.rs:63-105</td></tr>
+<tr><td>RocksDB 文件（meta/ 下 WAL+SST）</td><td>6 类业务 key-value（另有配置/版本 key）：chunk 元数据、分配器位图、反向索引等（<a href="#sec-2-6">2.6 节</a>）</td><td class="src-ref">meta/rocksdb.rs</td></tr>
+</table></div>
+
+<details>
+<summary>深读：为什么 group 用 fallocate 而不是独立文件？</summary>
+<div class="details-body">
+<ul>
+<li><strong>256 个文件封顶</strong>：目录内文件数固定（clusters.rs:18），不会随数据量增长产生海量小文件——inode 与目录项开销恒定。</li>
+<li><strong>group 是逻辑空间</strong>：分配 group = 对 cluster 文件在 <code>group_id.offset()</code> 处 <code>fallocate</code> 预留 chunkSize×256 字节；回收 = <code>fallocate(FALLOC_FL_PUNCH_HOLE|KEEP_SIZE)</code> 把物理空间归还文件系统，文件逻辑长度不变（cluster.rs:9,43-61）。</li>
+<li><strong>双 fd 策略</strong>：每个 cluster 文件开两个描述符——<code>normal_fd</code> 恒 <code>O_SYNC</code>；<code>direct_fd</code> 在文件系统支持时用 <code>O_DIRECT</code>（ZFS 不支持，退回 O_SYNC，fs_type.rs:30-32）。pread/pwrite 按缓冲区是否 4KB 对齐选择 fd（cluster.rs:63-105）。</li>
+</ul>
+</div>
+</details>
+</section>
+
+<!-- ---------------- 2.2 ---------------- -->
+<section class="subsec" id="sec-2-2">
+<h3>2.2 Position 与 GroupId：一个 u64 定位一切 <span class="badge blue">交互 · 计算器</span></h3>
+<p>Chunk Engine 最巧妙的设计：<strong>chunk 在磁盘上的物理位置完全由一个 64 位整数表达</strong>——不需要指针、不需要文件路径、不需要查表。它既是 ChunkMeta 里 8 字节的字段，又能直接算出 pread/pwrite 的文件偏移。</p>
+
+<p>两个类型共用同一条 64 位：<strong>GroupId 定位到 group（第三层），Position 定位到 chunk 槽位（第四层）</strong>。关键机关在于 Position 的拼装方式——cluster 字段从低 8 位「搬家」到 chunkSize 字段的低 8 位，腾出的位置让给 index：</p>
+
+<figure class="reading-diagram" aria-labelledby="encoding-caption">
+<div class="diagram-title">同一个 u64，字段重新分工</div>
+<div class="encoding-row"><h4>GroupId <small>定位一个 group</small></h4><div class="field-strip field-strip-three">
+<div class="encoded-field size"><strong>chunkSize</strong><span>32 bit · bits 63–32</span><small>容量的字节数原值</small></div>
+<div class="encoded-field group"><strong>group</strong><span>24 bit · bits 31–8</span><small>文件内的分区编号</small></div>
+<div class="encoded-field cluster"><strong>cluster</strong><span>8 bit · bits 7–0</span><small>数据文件号</small></div>
+</div></div>
+<p class="encoding-change"><strong>字段变化：</strong>cluster 从 bits 7–0 移到 bits 39–32；空出的低 8 位存放 index。</p>
+<div class="encoding-row"><h4>Position <small>定位 group 内的一个槽位</small></h4><div class="field-strip field-strip-four">
+<div class="encoded-field size"><strong>chunkSize 高位</strong><span>24 bit · bits 63–40</span><small>解码后补回低 8 个零</small></div>
+<div class="encoded-field cluster"><strong>cluster</strong><span>8 bit · bits 39–32</span><small>从 GroupId 低位移来</small></div>
+<div class="encoded-field group"><strong>group</strong><span>24 bit · bits 31–8</span><small>位置不变</small></div>
+<div class="encoded-field index"><strong>index</strong><span>8 bit · bits 7–0</span><small>0–255 号槽位</small></div>
+</div></div>
+<div class="formula-block"><span>字段拼装 · position.rs:13–16</span><p>保留 chunkSize 的高位和 group → 将 cluster 放入 bits 39–32 → 用 index 填入最低 8 位。</p></div>
+<figcaption id="encoding-caption">图 2-1 · 字段卡片按阅读需要排布；精确位宽与位区间写在每个字段中。合法 chunkSize 是 2 的幂，且至少 64KiB，其低 8 位恒为零。</figcaption></figure>
+
+<h4>位编码计算器</h4>
+<p>下面按源码的编码/解码规则实现。试试：切换 GroupId / Position 两种视角；点击任意位段看它的<strong>掩码与提取式</strong>；直接输入一个 u64（十进制或 0x 十六进制）看它解码到磁盘的哪一层。</p>
+
+<div class="bits" id="bits-app">
+  <div class="bits-tabs" role="tablist">
+    <button type="button" data-mode="groupid" class="on">GroupId 视角（到 group）</button>
+    <button type="button" data-mode="position">Position 视角（到槽位）</button>
+  </div>
+  <div class="bits-scroll" tabindex="0" role="region" aria-label="位编码字段，窄屏可横向滚动"><div class="bits-bar" id="bits-bar"></div></div>
+  <div class="bits-scale"><span>bit 63</span><span>bit 0</span></div>
+  <div class="bits-flex" id="bits-flex"></div>
+
+  <div class="bits-io">
+    <label>chunkSize</label><select id="in-size"></select>
+    <label>cluster</label><input id="in-cluster" type="number" min="0" max="255" value="7">
+    <label>group</label><input id="in-group" type="number" min="0" max="16777215" value="233">
+    <label>index <span class="src-ref">(仅 Position)</span></label><input id="in-index" type="number" min="0" max="255" value="17" disabled>
+    <div class="bits-u64">
+      <label>u64 =</label>
+      <input id="in-u64" aria-describedby="bits-detail" type="text" spellcheck="false" placeholder="十进制 或 0x 十六进制，如 0x00010017_0000E9DF">
+    </div>
+  </div>
+
+  <div class="hexline" id="bits-hex"></div>
+  <div class="decline" id="bits-dec"></div>
+  <div class="bits-calc" id="bits-calc"></div>
+  <div class="bits-detail" id="bits-detail" aria-live="polite"><span class="muted" style="color:var(--muted)">↑ 点击上方任一位段，这里显示它的掩码、提取式与磁盘含义</span></div>
+  <div class="bits-ex">
+    <button type="button" data-ex="test">单测用例：64KiB · cluster 23 · group 233 · index 223</button>
+    <button type="button" data-ex="default">GroupId::default()：512KiB · 0 · 0</button>
+  </div>
+</div>
+
+<h4>换算关系（零解析成本）</h4>
+<div class="bits-calc" style="margin:8px 0">
+  一个 group = chunkSize × 256 个槽位（GroupId::COUNT = 256，group_id.rs:15）<br>
+  group 在 cluster 文件内的起点 = chunkSize × group × 256（GroupId::offset，group_id.rs:33-36）<br>
+  chunk 槽位的绝对偏移 = chunkSize × (group × 256 + index)（Position::offset，position.rs:40-42）
+</div>
+
+<h4>分步推演：一个写请求如何定位到磁盘槽位</h4>
+
+<div class="stepper" data-stepper tabindex="0" aria-label="写请求定位推演">
+  <div class="stage" aria-label="当前步骤的定位过程">
+<div class="scene-panel" data-scene-step="0">
+<div class="scene-heading"><span class="scene-index">01 / 05</span><h5>先选容量：300KiB 放进 512KiB 档</h5></div>
+<div class="scene-pair"><div class="scene-node" id="st-req"><small>请求需要容纳</small><strong>300 KiB</strong><span>307,200 字节</span></div><div class="scene-node" id="st-select"><small>select_by_size</small><strong>向上取整到 2¹⁹</strong><span>下标 19 − 16 = 3</span></div></div>
+<div class="scene-result" id="st-dir"><span>选择结果</span><strong>Allocator[3] → 512KiB/</strong><p>这里只决定容量档位，接下来仍需分配 group 和槽位。</p></div>
+<details><summary>查看全部 11 个容量档位</summary><ul class="size-options"><li>64KiB</li><li>128KiB</li><li>256KiB</li><li class="chosen">512KiB · 本次选中</li><li>1MiB</li><li>2MiB</li><li>4MiB</li><li>8MiB</li><li>16MiB</li><li>32MiB</li><li>64MiB</li></ul></details>
+</div>
+<div class="scene-panel" data-scene-step="1">
+<div class="scene-heading"><span class="scene-index">02 / 05</span><h5>选定 group：文件 07 中的第 233 号分区</h5></div>
+<div class="scene-node" id="st-gid"><small>以分配器返回的位置为例</small><strong>GroupId::new(512KiB, 7, 233)</strong><dl class="compact-facts"><div><dt>chunkSize</dt><dd>512KiB · 32 bit</dd></div><div><dt>group</dt><dd>233 · 24 bit</dd></div><div><dt>cluster</dt><dd>7（文件名 07）· 8 bit</dd></div></dl></div>
+<p class="scene-explanation">分配器优先从较满的 active group 取槽位；这里使用固定示例编号，GroupId 本身不负责挑选 group。</p>
+</div>
+<div class="scene-panel" data-scene-step="2">
+<div class="scene-heading"><span class="scene-index">03 / 05</span><h5>加入 index：从 group 细化到第 17 号槽位</h5></div>
+<div class="scene-node" id="st-pos"><small>Position::new(group_id, 17)</small><strong>0x0008_0007_0000_E911</strong><dl class="compact-facts"><div><dt>size 高 24 位</dt><dd>恢复为 512KiB</dd></div><div><dt>cluster</dt><dd>07 → bits 39–32</dd></div><div><dt>group</dt><dd>233 → bits 31–8</dd></div><div><dt>index</dt><dd>17 → bits 7–0</dd></div></dl></div>
+<p class="scene-explanation">低 8 位现在是槽位号；cluster 上移到原 size 字段的低 8 位。逻辑上仍然是一个 u64。</p>
+</div>
+<div class="scene-panel" data-scene-step="3">
+<div class="scene-heading"><span class="scene-index">04 / 05</span><h5>计算偏移：槽位在 cluster 文件的哪个字节？</h5></div>
+<div class="scene-node" id="st-off"><small>Position::offset()</small><ol class="calculation"><li><span>文件内槽位序号</span><code>233 × 256 + 17 = 59,665</code></li><li><span>乘以每槽容量</span><code>524,288 × 59,665</code></li><li class="calculation-total"><span>文件内字节偏移</span><strong>31,281,643,520 B ≈ 29.13 GiB</strong></li></ol></div>
+<p class="scene-explanation">group 不是独立文件；这个偏移从 cluster 文件开头计算。请求内的局部 offset 会在实际 IO 时继续相加。</p>
+</div>
+<div class="scene-panel" data-scene-step="4">
+<div class="scene-heading"><span class="scene-index">05 / 05</span><h5>找到文件和槽位，再发起本地写入</h5></div>
+<ol class="disk-route"><li id="st-file"><small>数据文件</small><strong>512KiB/07</strong></li><li id="st-group"><small>逻辑分区</small><strong>group #233</strong><span>每组 128MiB</span></li><li id="st-slot"><small>分区内位置</small><strong>slot #17</strong><span>容量 512KiB</span></li></ol>
+<div class="scene-result" id="st-io"><span>本地 IO</span><strong>向本机 fd 的计算偏移写入数据</strong><p>按 IO 对齐情况选择 direct_fd 或 normal_fd；写后仍需 writing 日志与 commit 才能发布元数据。</p></div>
+</div>
+</div>
+
+  <ol class="captions">
+    <li>写请求进来，size = 300KiB。第一问：<strong>放哪个 chunkSize 目录</strong>？<code>select_by_size</code> 用纯位运算回答：300KiB &gt; 64KiB，<code>next_power_of_two</code> 向上取整到 512KiB（2¹⁹），trailing_zeros=19，下标 19−16=3 → vec[3]。</li>
+    <li>第二问：<strong>放哪个 group</strong>？三个数拼进一个 u64：<code>GroupId::new(512KiB, cluster=07, group=233)</code> —— size 放高 32 位、group 左移 8 位、cluster 占低 8 位。此时这个 u64 指向「07 号文件里的 233 号分区」。</li>
+    <li>第三问：<strong>group 内哪个槽</strong>？再拼一层得到 Position：低 8 位的 cluster 被 index=17 顶替，cluster 上移借住 size 字段低 8 位（bits 39:32）。同一个 u64 从「指向 group」变成「指向槽位」——零额外存储。</li>
+    <li>第四问：<strong>磁盘字节偏移是多少</strong>？<code>Position::offset()</code> = chunkSize × (group×256 + index) = 512KiB × 59,665 ≈ 29.1 GiB。一次乘法，零解析成本——这就是「一个 u64 定位一切」的兑现。</li>
+    <li>落盘：cluster=07 直接索引 256 个文件中的 <code>07</code> 号，pwrite 按偏移写入（缓冲对齐走 O_DIRECT 的 fd）。此后读路径同样由这个 u64 算出偏移，全程不查任何「位置表」。</li>
+  </ol>
+
+  <script type="application/json" class="steps-data">
+  {"steps":[
+    {"highlight":["st-req","st-select","st-dir"],"flow":[],"note":"alloc/allocators.rs:57-67 · types/constants.rs:7"},
+    {"highlight":["st-gid"],"flow":[["st-dir","st-gid"]],"note":"types/group_id.rs:17-19"},
+    {"highlight":["st-pos"],"flow":[],"note":"types/position.rs:13-16"},
+    {"highlight":["st-off"],"flow":[["st-pos","st-slot"]],"note":"types/position.rs:40-42"},
+    {"highlight":["st-io"],"activate":{"st-file":"hot","st-group":"hot","st-slot":"hot"},"flow":[],"note":"file/clusters.rs:49-55 · file/cluster.rs:85-105"}
+  ]}
+  </script>
+</div>
+</section>
+
+<!-- ---------------- 2.3–2.6 由 Markdown 构建 ---------------- -->
+<section class="subsec" id="sec-2-3"><h3>2.3 GroupState：256 格的位图</h3><div class="lab" id="bitmap-lab"><div class="lab-head"><span class="eyebrow">实验 03 / 位图</span><strong>从第一个空 bit 开始分配</strong></div><p>点击槽位切换占用；分配按钮复现 trailing_zeros 查找。此处为示意数据。</p><p class="bitmap-legend"><span class="key"></span>空闲<span class="key used"></span>已占用 · 每行 16 槽</p><div id="bitmap-grid" class="bitmap-grid" aria-label="256 个槽位"></div><output id="bitmap-selection" class="bitmap-selection" aria-live="polite">聚焦或点击槽位，查看编号与占用状态。</output><div class="lab-controls"><button id="bitmap-allocate">分配第一个空槽</button><button id="bitmap-reset">重置</button><output id="bitmap-status" aria-live="polite"></output></div></div>
+<p>每个 group 用一个 <strong>256 bit 位图</strong>（4 × u64，<a class="source-link" href="../../src/storage/chunk_engine/src/types/group_state.rs"><code>group_state.rs:5</code></a>）记录哪些 chunk 槽位已占用：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">GroupState：四段位图 + 一个占用计数</div><div class="execution-scene" data-execution="alloc" data-mode="cross" data-initial-step="0">
+    <div class="execution-heading"><strong>分配器：内存集合与磁盘位置</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/types/group_state.rs"><code>types/group_state.rs:5-30</code></a></figcaption></figure>
+
+<p><strong>关键操作</strong>：</p>
+<div class="table-scroll"><table class="tbl">
+<thead>
+<tr>
+<th>方法</th>
+<th>干什么</th>
+<th>行号</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>allocate()</code></td>
+<td>遍历 4 个 u64，找第一个 0 bit 置 1，返回槽位号</td>
+<td><code>:56-67</code></td>
+</tr>
+<tr>
+<td><code>level()</code></td>
+<td><code>count / (TOTAL_BITS / LEVELS)</code> → 未满时 0~3；满时返回 4，移入 full_groups</td>
+<td><code>:74-76</code></td>
+</tr>
+<tr>
+<td><code>is_full()</code> / <code>is_empty()</code></td>
+<td>count 达到 256 / 0</td>
+<td><code>:48-53</code></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>level 的用途</strong>：Allocator 从<strong>最高 level</strong>（最满的 group）优先分配——把chunk往已有数据的 group 里塞，减少空间碎片：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">优先填满已有 group，减少空间碎片</div><div class="execution-scene" data-execution="alloc" data-mode="cross" data-initial-step="1">
+    <div class="execution-heading"><strong>分配器：内存集合与磁盘位置</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk_allocator.rs"><code>alloc/chunk_allocator.rs:97-134</code></a></figcaption></figure></section>
+
+<section class="subsec" id="sec-2-4"><h3>2.4 Chunk 与 ChunkMeta</h3>
+<figure class="reading-diagram" aria-labelledby="chunk-model-caption">
+<div class="diagram-title">先分清对象，再看它们的持有关系</div>
+<div class="model-pair">
+<section class="model-box"><h4>Chunk · 运行时对象</h4><p>持有一份 <code>ChunkMeta</code> 和 <code>Arc&lt;Allocator&gt;</code>，提供数据 IO。</p><ul><li><code>pread / pwrite</code>：本地数据 IO</li><li><code>copy_on_write / safe_write</code>：两种更新方式</li><li><code>clone / drop</code>：维护 Position 引用计数</li></ul></section>
+<section class="model-box"><h4>ChunkMeta · 位置与版本</h4><p>通过 derse 序列化到 RocksDB，描述这个 chunk 的持久化状态。</p><ul><li><code>pos</code>：物理位置；<code>len / checksum</code>：数据边界与校验和</li><li><code>chain_ver / chunk_ver</code>：链和 chunk 版本</li><li><code>etag / uncommitted</code>：条件更新和未提交标记</li><li><code>timestamp / last_request_id / last_client_low / last_client_high</code>：时间与最后一次更新身份</li></ul></section>
+</div>
+<div class="relationship-note"><strong>持有关系：</strong>Chunk → ChunkMeta；Chunk → Arc&lt;Allocator&gt;。多个 Arc 可以指向同一个 Chunk，Arc 计数与 Position 计数分别管理。</div>
+<ol class="module-stack">
+<li><strong>Allocator</strong><p>每种 chunkSize 一个；持有 Mutex&lt;ChunkAllocator&gt;、Clusters 和 Counter。</p></li>
+<li><strong>ChunkAllocator → GroupAllocator / GroupState</strong><p>ChunkAllocator 管槽位、分组状态和引用计数；GroupAllocator 管空 group 池；GroupState 用位图记录一组 256 个槽。</p></li>
+<li><strong>Clusters → 256 个 Cluster</strong><p>Clusters 将 Position 定位到数据文件；每个 Cluster 持有 normal_fd 与 direct_fd，执行本地 IO 和 fallocate。</p></li>
+</ol>
+<figcaption id="chunk-model-caption">图 2-2 · 对象持有关系与分层职责。字段、接口与职责以本节说明和源码索引为依据。</figcaption>
+</figure>
+
+<p><strong>各层职责</strong>：</p>
+<div class="table-scroll"><table class="tbl">
+<thead>
+<tr>
+<th>类</th>
+<th>职责</th>
+<th>代码</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Chunk</code></td>
+<td>运行时对象：持 meta + 分配器引用，提供 pread/pwrite/COW/safe_write</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk.rs"><code>chunk.rs:9-12</code></a></td>
+</tr>
+<tr>
+<td><code>ChunkMeta</code></td>
+<td>持久化元数据（RocksDB），derse 序列化；FFI 转换为 <code>RawMeta</code></td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/types/chunk_meta.rs"><code>chunk_meta.rs:7-19</code></a></td>
+</tr>
+<tr>
+<td><code>Allocator</code></td>
+<td>一种 chunkSize 的分配器外壳（Mutex + Cluster 文件组 + 计数器）</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/alloc/allocator.rs"><code>allocator.rs:4-8</code></a></td>
+</tr>
+<tr>
+<td><code>ChunkAllocator</code></td>
+<td>核心分配逻辑：group 位图管理 + level 优先 + 引用计数</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk_allocator.rs"><code>chunk_allocator.rs:7-15</code></a></td>
+</tr>
+<tr>
+<td><code>GroupAllocator</code></td>
+<td>group 级分配/回收（决定开新 group 还是回收旧 group）</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/alloc/group_allocator.rs"><code>group_allocator.rs</code></a></td>
+</tr>
+<tr>
+<td><code>Clusters</code></td>
+<td>256 个 cluster 文件的管理者</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/file/clusters.rs"><code>clusters.rs:11-15</code></a></td>
+</tr>
+<tr>
+<td><code>Cluster</code></td>
+<td>单个磁盘文件（O_SYNC + O_DIRECT 双 fd）</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/file/cluster.rs"><code>cluster.rs:11-14</code></a></td>
+</tr>
+<tr>
+<td><code>GroupState</code></td>
+<td>256 bit 位图，追踪一个 group 内的槽位占用</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/types/group_state.rs"><code>group_state.rs:8-11</code></a></td>
+</tr>
+</tbody>
+</table></div>
+<p><code>Chunk</code> 是 Rust 侧的运行时对象（Arc 共享），<code>ChunkMeta</code> 是<strong>持久化到 RocksDB 的元数据</strong>（磁盘使用 derse 序列化；CXX 桥把固定前缀暴露为 <code>RawMeta</code>，etag 与 uncommitted 另有访问方法）。<code>uncommitted</code> 标记是崩溃恢复的关键。</p></section>
+
+<section class="subsec" id="sec-2-5"><h3>2.5 Engine 内存数据结构与 Allocator 层次</h3>
+<p>2.1 画了磁盘上的文件；本节画<strong>进程内存中的运行时结构</strong>（Rust 侧）。类图已在 2.4 展开，这里用布局图展示整体关系——Engine 持有五个组件，其中 Allocators 展开为 11 种 chunkSize 的分配器，每个分配器再展开内部：</p>
+<figure class="reading-diagram" aria-labelledby="engine-memory-caption">
+<div class="diagram-title">Engine 的内存结构：先看容器，再展开分配器</div>
+<div class="tree-root"><strong>Engine</strong><span>一个 target 的本地引擎实例</span></div>
+<dl class="component-list">
+<div><dt>MetaStore</dt><dd>RocksDB 封装，管理主索引、位图与 writing 日志。</dd></div>
+<div><dt>meta_cache</dt><dd>LockMap&lt;Bytes, ChunkArc&gt;，缓存已提交版本并保护条目切换。</dd></div>
+<div><dt>writing_list</dt><dd>按 prefix 分片的在写记录，保存 Chunk 与 abort 标记。</dd></div>
+<div><dt>workers</dt><dd>保存显式启动的 Rust worker 句柄；Storage 的周期分配/整理由 C++ AllocateWorker 调用。</dd></div>
+<div class="component-expanded"><dt>Allocators</dt><dd>11 个容量档位：64KiB × 2ⁱ，i = 0…10。</dd></div>
+</dl>
+<div class="tree-branch">
+<h4>展开其中一个 Allocator <small>例如 Allocator[3] · 512KiB</small></h4>
+<div class="allocator-grid">
+<section class="model-box"><h5>Mutex&lt;ChunkAllocator&gt;</h5><dl class="state-list"><div><dt>full_groups</dt><dd>256 槽全部占用</dd></div><div><dt>active_groups + active_levels</dt><dd>可分配的 group，按满度分 0–3 档</dd></div><div><dt>frozen_groups</dt><dd>正在 compact，暂停分配新槽</dd></div><div><dt>GroupAllocator</dt><dd>已分配空 group 池与待分配编号</dd></div><div><dt>position_rc</dt><dd>位置引用计数，保护仍被使用的数据</dd></div></dl></section>
+<section class="model-box"><h5>文件与计数</h5><ul><li><strong>Clusters：</strong>本大小档位的 256 个数据文件。</li><li><strong>AllocatorCounter：</strong>已分配空间、空闲容量和引用统计。</li></ul><p>锁内主要维护分配状态；数据文件对象通过 Clusters 执行 IO。</p></section>
+</div></div>
+<figcaption id="engine-memory-caption">图 2-3 · 缩进表示持有与展开；磁盘上的 group 与内存中的 group 状态表是不同层面。</figcaption>
+</figure>
+
+<p><strong>颜色语义</strong>：灰=配置/缓存、橙=热路径入口、绿=分配器状态、蓝=磁盘 IO</p></section>
+
+<section class="subsec" id="sec-2-6"><h3>2.6 MetaStore 与 RocksDB Key 设计</h3>
+<p>RocksDB 里存 6 类业务 key（另有前缀长度与版本 key）（<a class="source-link" href="../../src/storage/chunk_engine/src/meta/meta_key.rs"><code>meta_key.rs:7-15</code></a>）：</p>
+<div class="table-scroll"><table class="tbl">
+<thead>
+<tr>
+<th>前缀字节</th>
+<th>Key 格式</th>
+<th>Value</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>1</code></td>
+<td><code>1 + !chunk_id[]</code> (取反)</td>
+<td>ChunkMeta 序列化</td>
+<td><strong>主索引</strong>：chunk → 元数据</td>
+</tr>
+<tr>
+<td><code>2</code></td>
+<td><code>2 + GroupId(u64 BE)</code></td>
+<td>GroupState 位图 (32B)</td>
+<td>分配器状态</td>
+</tr>
+<tr>
+<td><code>3</code></td>
+<td><code>3 + Position(u64 BE)</code></td>
+<td>chunk_id</td>
+<td><strong>反向索引</strong>：物理位置 → chunk</td>
+</tr>
+<tr>
+<td><code>4</code></td>
+<td><code>4 + prefix</code></td>
+<td>used_size</td>
+<td>已用空间</td>
+</tr>
+<tr>
+<td><code>6</code></td>
+<td><code>6 + prefix + timestamp(u64 BE) + chunk_id_suffix</code></td>
+<td>chunk_id 或空值</td>
+<td>按时间查询（GC 用）</td>
+</tr>
+<tr>
+<td><code>9</code></td>
+<td><code>9 + !chunk_id[]</code></td>
+<td>ChunkMeta</td>
+<td><strong>writing chunk 日志</strong>（崩溃恢复）</td>
+</tr>
+<tr>
+<td><code>5</code></td>
+<td><code>5</code></td>
+<td>prefix_len</td>
+<td>用量统计前缀长度（配置 key）</td>
+</tr>
+<tr>
+<td><code>8</code></td>
+<td><code>8</code></td>
+<td>version</td>
+<td>元数据格式版本（配置 key）</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>为什么 chunk_id 取反</strong>（<code>:28-34</code>）：RocksDB 默认字节序升序排列 key。chunk_id 取反后，<strong>原始 chunk_id 越小 → 取反后越大 → 在 RocksDB 里排越后</strong>。<code>query_chunks</code> 从 end 对应的取反 key 开始向前 <code>next()</code>，实际返回 chunk_id 降序，区间仍为 [begin, end)。</p>
+<p><strong>add_chunk 一次写入的事务</strong>（<a class="source-link" href="../../src/storage/chunk_engine/src/meta/meta_store.rs"><code>meta_store.rs:143-191</code></a>）：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">一次原子提交，协调六类元数据变更</div><div class="execution-scene" data-execution="write" data-mode="create" data-initial-step="3">
+    <div class="execution-heading"><strong>更新：数据字节与元数据指向</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/meta/meta_store.rs"><code>meta/meta_store.rs:143-191</code></a></figcaption></figure>
+
+<hr /></section>
+</section>
+
+<!-- ============================================================ -->
+<section id="sec-3">
+<h2>3. 动态视图：核心操作</h2>
+<p class="lead">按写、读、Compact 的真实执行顺序推演生命周期。先看全景，再跟随分配、两阶段写、读和空间整理，最后验证崩溃边界。</p>
+
+<section class="subsec" id="sec-3-0"><h3>3.0 全景时序图</h3>
+<figure class="reading-diagram" aria-labelledby="operations-caption">
+<div class="diagram-title">三条路径，三个不同的完成条件</div>
+<div class="operation-lanes">
+<section class="operation-lane"><h4>写入</h4><p class="lane-goal">完成条件：发布新元数据</p><ol><li><strong>update_chunk</strong><span>校验请求、版本与 expected_tag</span></li><li><strong>选择更新方式</strong><span>新分配、COW、safe_write 或删除 clone</span></li><li><strong>持久化 writing 日志</strong><span>返回 WritingChunk；主索引仍未切换</span></li><li><strong>C++ 完成链式编排</strong><span>转发、等待后继并决定提交</span></li><li><strong>commit_chunk</strong><span>WriteBatch 原子更新主索引并删除 writing 日志</span></li></ol></section>
+<section class="operation-lane"><h4>读取</h4><p class="lane-goal">完成条件：数据送达客户端</p><ol><li><strong>get / batch_get</strong><span>查缓存或 RocksDB，取得 ChunkArc</span></li><li><strong>获取 fd 与偏移</strong><span>Position 指定本机文件和字节位置</span></li><li><strong>AIO 读本地磁盘</strong><span>读入 Storage 本机注册的 localbuf</span></li><li><strong>RDMA Write</strong><span>把 localbuf 数据传到客户端内存</span></li><li><strong>释放读取引用</strong><span>旧版本引用消失后，相应位置才可能复用</span></li></ol></section>
+<section class="operation-lane"><h4>Compact</h4><p class="lane-goal">完成条件：腾空 group 并回池</p><ol><li><strong>选择稀疏 group</strong><span>从 active 转为 frozen，停止接收新分配</span></li><li><strong>遍历反向索引</strong><span>找出该 group 的存活 chunk</span></li><li><strong>复制到新位置</strong><span>读旧数据、写新数据</span></li><li><strong>原子切换元数据</strong><span>确认缓存仍是旧 Arc 后再提交替换</span></li><li><strong>回池或解冻</strong><span>空 group 入池；剩余 chunk 则恢复 active。后台超池上限后才打洞</span></li></ol></section>
+</div>
+<figcaption id="operations-caption">图 3-1 · 每列从上往下阅读；三列是独立路径，不表示横向步骤同时发生。</figcaption>
+</figure></section>
+
+<section class="subsec" id="sec-3-1"><h3>3.1 chunk 分配：从写请求的 size 到磁盘槽位</h3><div class="lab"><div class="lab-head"><span class="eyebrow">实验 04 / 大小分档</span><strong>长度终点 → 分配器容量</strong></div><label for="alloc-size">需要容纳的逻辑长度（字节，offset + length）</label><input id="alloc-size" type="number" min="0" max="67108864" step="1" value="307200"><output id="alloc-result" class="result" aria-live="polite"></output><p class="lab-foot">只计算容量，不模拟真实磁盘占用；超过 64MiB 时 select_by_size 返回 InvalidArg。</p></div>
+<p>新 chunk、COW 与搬迁需要<strong>分配一个 chunk</strong>；原地追加、容量内截短和删除可复用旧位置。需要分配时——从 <code>select_by_size</code> 的位运算到 <code>GroupState</code> 位图找空槽，三层查找命中已有槽位时主要是内存操作；新 group 慢路径才需要 fallocate：</p>
+<p><strong>第一层：选哪个 Allocator</strong>（<code>select_by_size</code>，<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/allocators.rs"><code>allocators.rs:57-66</code></a>，纯位运算 O(1)）：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">根据所需长度选择容量档位</div><div class="execution-scene" data-execution="alloc" data-mode="cross" data-initial-step="0">
+    <div class="execution-heading"><strong>分配器：内存集合与磁盘位置</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/allocators.rs"><code>alloc/allocators.rs:57-72</code></a></figcaption></figure>
+
+<div class="table-scroll"><table class="tbl">
+<thead>
+<tr>
+<th>你要写的量</th>
+<th>next_power_of_two</th>
+<th>trailing_zeros</th>
+<th>数组下标</th>
+<th>选中的 Allocator</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 byte</td>
+<td>≤64KiB</td>
+<td>—</td>
+<td>0</td>
+<td>vec[0] = 64KiB</td>
+</tr>
+<tr>
+<td>300KB</td>
+<td>512KB = 2^19</td>
+<td>19</td>
+<td>3</td>
+<td>vec[3] = 512KiB</td>
+</tr>
+<tr>
+<td>1MB</td>
+<td>1MB = 2^20</td>
+<td>20</td>
+<td>4</td>
+<td>vec[4] = 1MiB</td>
+</tr>
+<tr>
+<td>5MB</td>
+<td>8MB = 2^23</td>
+<td>23</td>
+<td>7</td>
+<td>vec[7] = 8MiB</td>
+</tr>
+<tr>
+<td>64MB</td>
+<td>64MB = 2^26</td>
+<td>26</td>
+<td>10</td>
+<td>vec[10] = 64MiB</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>第二层：在 Allocator 内找 group</strong>（<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk_allocator.rs"><code>chunk_allocator.rs:97-120</code></a>，内存操作）：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">一次槽位分配示例</div><div class="execution-scene" data-execution="alloc" data-mode="full" data-initial-step="3">
+    <div class="execution-heading"><strong>分配器：内存集合与磁盘位置</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk_allocator.rs"><code>alloc/chunk_allocator.rs:97-134</code></a></figcaption></figure>
+
+<p><strong>第三层：没有可用 active group 时的兜底</strong>（<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/group_allocator.rs"><code>group_allocator.rs</code></a>）：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">没有活跃槽位时：优先复用已分配空间</div><div class="execution-scene" data-execution="alloc" data-mode="slow" data-initial-step="1">
+    <div class="execution-heading"><strong>分配器：内存集合与磁盘位置</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/group_allocator.rs"><code>alloc/group_allocator.rs:29-45</code></a></figcaption></figure>
+
+<p><strong>完整链路一图</strong>（以 size=300KB 为例）：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">完整分配链：从请求长度到物理槽位</div><div class="execution-scene" data-execution="alloc" data-mode="pool" data-initial-step="1">
+    <div class="execution-heading"><strong>分配器：内存集合与磁盘位置</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/allocators.rs"><code>alloc/allocators.rs:57-78</code></a> · <a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk_allocator.rs"><code>alloc/chunk_allocator.rs:97-134</code></a></figcaption></figure></section>
+
+<section class="subsec" id="sec-3-2"><h3>3.2 写路径：update_chunk → COW 或 safe_write → commit</h3>
+<p><code>update_chunk</code>（<a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>engine.rs:295-479</code></a>）是所有写操作的入口（write/remove/truncate 都走这里）。以下是简化后的核心流程：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">update_chunk：先验证，再准备未提交版本</div><div class="execution-scene" data-execution="write" data-mode="cow" data-initial-step="0">
+    <div class="execution-heading"><strong>更新：数据字节与元数据指向</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>core/engine.rs:295-479</code></a></figcaption></figure>
+
+<p><strong>两阶段写</strong>（与 storage.md 的 CRAQ 协议对齐）：</p>
+<ul>
+<li><code>update_chunk</code> = 第一阶段（写数据 + 写日志，<code>uncommitted=true</code>）</li>
+<li><code>commit_chunk</code>（<a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>engine.rs:481-518</code></a>）= 第二阶段（原子提交 RocksDB 事务，<code>uncommitted=false</code>）</li>
+</ul></section>
+
+<section class="subsec" id="sec-3-3"><h3>3.3 COW vs safe_write 的选择逻辑</h3><div class="lab" id="decision-lab"><div class="lab-head"><span class="eyebrow">实验 05 / 路径选择</span><strong>这次更新会走哪条分支？</strong></div><div class="field-grid"><label>旧长度（字节）<input id="write-old" type="number" min="0" value="65536"></label><label>旧容量（字节）<input id="write-cap" type="number" min="65536" value="131072"></label><label>offset（字节）<input id="write-offset" type="number" min="0" value="65536"></label><label>length（字节）<input id="write-length" type="number" min="0" value="4096"></label></div><div class="lab-controls"><label><input id="write-sync" type="checkbox"> is_syncing</label><label><input id="write-remove" type="checkbox"> is_remove</label><label><input id="write-truncate" type="checkbox"> is_truncate</label></div><output id="decision-result" class="result" aria-live="polite"></output><p class="lab-foot">假设旧 chunk 存在，版本和 checksum 已通过验证。按 engine.rs match 顺序判定。</p></div>
+<h4>设计动机：数据读写与版本引用</h4>
+<p><code>Engine::get</code> 会获取 <code>meta_cache.entry_by_ref</code> 的条目锁，分配器引用计数也有 Mutex；取得 <code>ChunkArc</code> 后，数据读取无需持有写入侧的 chunk 锁。其安全性来自旧版本引用与更新路径的组合：</p>
+<blockquote>
+<p><strong>覆盖写写入新 Position；追加保留旧逻辑数据，旧引用存活时位置不会被复用。</strong></p>
+</blockquote>
+<p>不对齐追加可能读取并重写包含旧尾部的 4KiB 块，因此不能把这条逻辑性质写成“物理字节绝不重叠”，更不能据此推导断电原子性。</p>
+<p>这条不变量由三路分支保障：追加写走 safe_write（新旧数据物理不重叠），覆盖写走 COW（写到全新位置，旧位置不动）。选择哪条路的判断，本质是判断"这次写入会不会与可能正在进行的读发生空间重叠"。</p>
+<h4>三路分支（<a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>engine.rs:386-434</code></a>）</h4>
+<div class="table-scroll"><table class="tbl">
+<thead>
+<tr>
+<th>条件</th>
+<th>走哪条路</th>
+<th>空间重叠分析</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>is_remove</code></td>
+<td>直接 clone</td>
+<td>不写数据，无重叠</td>
+</tr>
+<tr>
+<td><code>is_syncing</code></td>
+<td><strong>COW</strong></td>
+<td>同步数据来自源端，可能覆盖任意 offset；且源端给的是完整数据，不需要与本地旧数据合并（<code>skip_read=true</code>）</td>
+</tr>
+<tr>
+<td><code>length &gt; 0 &amp;&amp; offset &lt; old.len</code>（覆盖写）</td>
+<td><strong>COW</strong></td>
+<td>★<strong>新旧数据在物理上重叠</strong>——如果原地写，正在读旧数据的读者会读到混合体</td>
+</tr>
+<tr>
+<td><code>offset + len &gt; capacity</code></td>
+<td><strong>COW</strong></td>
+<td>当前 chunk 容量不够，必须分配更大的</td>
+</tr>
+<tr>
+<td>其余（追加写）</td>
+<td><strong>safe_write</strong></td>
+<td>★<strong>新数据写在旧数据之后，物理上不重叠</strong>——读者读 [0, old.len)，写者写 [old.len, new_len)，天然无竞争</td>
+</tr>
+</tbody>
+</table></div>
+<h4>COW 的"覆盖"是引用切换，不是物理覆盖</h4>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">两种更新方式：换位置，或复用位置</div><div class="execution-scene" data-execution="write" data-mode="cow" data-initial-step="1">
+    <div class="execution-heading"><strong>更新：数据字节与元数据指向</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk.rs"><code>alloc/chunk.rs:89-283</code></a> · <a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>core/engine.rs:481-518</code></a></figcaption></figure>
+
+<h4>COW 内部（<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk.rs"><code>chunk.rs:89-174</code></a>）</h4>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">COW 内部：准备新位置，再完成数据合并</div><div class="execution-scene" data-execution="write" data-mode="cow" data-initial-step="2">
+    <div class="execution-heading"><strong>更新：数据字节与元数据指向</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk.rs"><code>alloc/chunk.rs:89-174</code></a></figcaption></figure>
+
+<h4>safe_write 内部（<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk.rs"><code>chunk.rs:176-283</code></a>）— 截短、直接追加与尾块合并</h4>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">safe_write 的三个处理分支</div><div class="execution-scene" data-execution="write" data-mode="append" data-initial-step="1">
+    <div class="execution-heading"><strong>更新：数据字节与元数据指向</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk.rs"><code>alloc/chunk.rs:176-283</code></a></figcaption></figure>
+
+<h4>性能对比</h4>
+<div class="table-scroll"><table class="tbl">
+<thead>
+<tr>
+<th></th>
+<th>safe_write</th>
+<th>COW</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>磁盘 IO</td>
+<td>直接追加通常一次写；补洞可能增加写，不对齐尾部可能增加读</td>
+<td>通常读旧写新；同步或完整覆盖可跳过旧数据读取</td>
+</tr>
+<tr>
+<td>内存分配</td>
+<td>不分配新 chunk</td>
+<td>分配新 chunk（位图操作 + 引用计数）</td>
+</tr>
+<tr>
+<td>checksum</td>
+<td>crc32c_combine 拼接（O(新增数据)）</td>
+<td>读旧合并时全量重算；skip_read 时复用传入校验和</td>
+</tr>
+<tr>
+<td>chunk 元数据</td>
+<td>pos 不变，更新版本、len/checksum 等元数据</td>
+<td>pos 换新，旧 chunk 等待回收</td>
+</tr>
+<tr>
+<td>适用场景</td>
+<td>顺序追加（fuse writeBuf 聚合后的 flush）</td>
+<td>随机覆盖 / 同步 / 超容量扩展</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>追加写的性能优势是 fuse 侧聚合的下游收益</strong>：fuse 把多次小写攒成一次大 flush 后，连续追加时更有机会满足 safe_write 的直接追加条件；随机覆盖仍走 COW，不能从聚合本身推导追加比例。</p></section>
+
+<section class="subsec" id="sec-3-4"><h3>3.4 读路径</h3>
+<p>读路径非常轻量（<a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>engine.rs:184-209</code></a>）——<code>get</code> <strong>不做数据读 IO</strong>，负责查元数据和取得引用：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">取得 ChunkArc 后，两条本地读取路径</div><div class="execution-scene" data-execution="read" data-mode="read" data-initial-step="0">
+    <div class="execution-heading"><strong>读取：磁盘 → 本机内存 → 远端内存</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>core/engine.rs:184-209</code></a> · <a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk.rs"><code>alloc/chunk.rs:285-295</code></a> · <a class="source-link" href="../../src/storage/store/ChunkEngine.h"><code>src/storage/store/ChunkEngine.h:34-73</code></a></figcaption></figure>
+
+<p><strong>实际数据流（<a class="source-link" href="../../src/storage/service/StorageOperator.cc"><code>src/storage/service/StorageOperator.cc:139-179</code></a>、<a class="source-link" href="../../src/storage/aio/AioReadWorker.cc"><code>src/storage/aio/AioReadWorker.cc</code></a>）</strong>：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">客户端读取的数据路径</div><div class="execution-scene" data-execution="read" data-mode="read" data-initial-step="2">
+    <div class="execution-heading"><strong>读取：磁盘 → 本机内存 → 远端内存</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/service/StorageOperator.cc"><code>src/storage/service/StorageOperator.cc:139-225</code></a> · <a class="source-link" href="../../src/storage/aio/AioReadWorker.cc"><code>src/storage/aio/AioReadWorker.cc</code></a></figcaption></figure>
+
+<p>磁盘 DMA 的目标是 <strong>Storage 本机内存</strong>；跨主机的数据传输由网卡 RDMA Write 完成，不能将远端地址传给本机 <code>pread</code>。这里“零拷贝”指避免额外 CPU 数据拷贝，并非磁盘直接 DMA 到远程应用内存。小 IO 配置为 <code>SEND_DATA_INLINE</code> 时会拷入 RPC 响应。</p>
+<p><code>get</code> 自身不做数据读盘；Rust <code>Chunk::pread</code> 仍用于 COW、搬迁、校验，以及 C++ <code>readChunk</code> 等同步读封装。网络 RPC 层同时实现 TCP 和 RDMA（<a class="source-link" href="../../src/common/net/Transport.cc"><code>src/common/net/Transport.cc:75-95</code></a>、<code>Client.h:29-56</code>）；默认 Storage 大数据路径依赖 RDMA，不能泛化为“所有通信没有 TCP”。</p></section>
+
+<section class="subsec" id="sec-3-5"><h3>3.5 Compact：搬走存活 chunk、回收空洞 group</h3>
+<h4>为什么要 Compact——碎片的产生过程</h4>
+<p>碎片来自 <strong>COW 和 chunk 删除</strong>：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">空槽产生了，但 group 的物理空间还在</div><div class="execution-scene" data-execution="compact" data-mode="compact" data-initial-step="0">
+    <div class="execution-heading"><strong>Compact：活数据迁移与 group 回收</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk_allocator.rs"><code>alloc/chunk_allocator.rs:173-223</code></a></figcaption></figure>
+
+<p><strong>单个 group 无法自我回收</strong>：group 是 <code>fallocate</code> 预留的一段连续空间，只要还有 1 个存活 chunk，整段 16MB 就不能 <code>PUNCH_HOLE</code>。只有把存活 chunk 全部搬走才能归还。</p>
+<h4>什么时候 Compact——谁来触发、什么条件下触发</h4>
+<p><strong>Compact 不是 Rust 侧自动跑的后台线程</strong>——它是一个被动方法（<code>pub fn compact_groups</code>），由 <strong>C++ storage 服务的后台任务</strong>通过 FFI 主动调用：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">空间整理由 C++ 周期任务驱动</div><div class="execution-scene" data-execution="compact" data-mode="compact" data-initial-step="0">
+    <div class="execution-heading"><strong>Compact：活数据迁移与 group 回收</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/worker/AllocateWorker.cc"><code>src/storage/worker/AllocateWorker.cc:36-57</code></a> · <a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>core/engine.rs:117-138</code></a></figcaption></figure>
+
+<p><strong>触发条件</strong>（<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk_allocator.rs"><code>chunk_allocator.rs:207-223</code></a>）：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">是否开始 compact？</div><div class="execution-scene" data-execution="compact" data-mode="compact" data-initial-step="1">
+    <div class="execution-heading"><strong>Compact：活数据迁移与 group 回收</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk_allocator.rs"><code>alloc/chunk_allocator.rs:207-223</code></a></figcaption></figure>
+
+<p>两步判断：① 当前大小档位空槽数超过阈值才启动；② 从最空的 level（碎片最多的 group）开始搬。</p>
+<p><strong>冻结的机制与意义</strong>：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">冻结 group：暂停新分配，保留已有引用</div><div class="execution-scene" data-execution="compact" data-mode="compact" data-initial-step="1">
+    <div class="execution-heading"><strong>Compact：活数据迁移与 group 回收</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk_allocator.rs"><code>alloc/chunk_allocator.rs:207-233</code></a></figcaption></figure>
+
+<p><strong>compact 完成后解冻</strong>（<code>finish_compact_task</code>，<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk_allocator.rs"><code>chunk_allocator.rs:225-233</code></a>）：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">整理结束后，group 去哪里？</div><div class="execution-scene" data-execution="compact" data-mode="held" data-initial-step="4">
+    <div class="execution-heading"><strong>Compact：活数据迁移与 group 回收</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk_allocator.rs"><code>alloc/chunk_allocator.rs:225-233</code></a> · <a class="source-link" href="../../src/storage/chunk_engine/src/alloc/group_allocator.rs"><code>alloc/group_allocator.rs:47-49</code></a></figcaption></figure>
+
+<h4>具体怎么 Compact（<a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>engine.rs:117-138</code></a>）</h4>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">一次 compact 的完整执行</div><div class="execution-scene" data-execution="compact" data-mode="compact" data-initial-step="2">
+    <div class="execution-heading"><strong>Compact：活数据迁移与 group 回收</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>core/engine.rs:117-138</code></a></figcaption></figure>
+
+<p><strong>move_chunk 的内部</strong>（<a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>engine.rs:226-248</code></a>）——搬一个 chunk 的完整过程：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">搬迁一个 chunk：复制 → 校验旧引用 → 发布</div><div class="execution-scene" data-execution="compact" data-mode="compact" data-initial-step="3">
+    <div class="execution-heading"><strong>Compact：活数据迁移与 group 回收</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>core/engine.rs:226-248</code></a> · <a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk.rs"><code>alloc/chunk.rs:65-87</code></a> · <a class="source-link" href="../../src/storage/chunk_engine/src/alloc/allocator.rs"><code>alloc/allocator.rs:79-100</code></a></figcaption></figure>
+
+<p><strong>move_chunk 在 RocksDB 里的事务</strong>（<a class="source-link" href="../../src/storage/chunk_engine/src/meta/meta_store.rs"><code>meta_store.rs:205-260</code></a>）：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">搬迁时，哪些索引一起切换？</div><div class="execution-scene" data-execution="compact" data-mode="compact" data-initial-step="3">
+    <div class="execution-heading"><strong>Compact：活数据迁移与 group 回收</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/meta/meta_store.rs"><code>meta/meta_store.rs:205-276</code></a></figcaption></figure>
+
+<h4>Compact 与正常读写的关系</h4>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">并发写入遇到搬迁：只发布仍然有效的新副本</div><div class="execution-scene" data-execution="compact" data-mode="raced" data-initial-step="3">
+    <div class="execution-heading"><strong>Compact：活数据迁移与 group 回收</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>core/engine.rs:226-248</code></a></figcaption></figure></section>
+
+<section class="subsec" id="sec-3-6"><h3>3.6 崩溃恢复</h3><div class="lab"><div class="lab-head"><span class="eyebrow">实验 06 / 持久化边界</span><strong>在不同时间点停止进程</strong></div><label for="crash-stage">崩溃时间点</label><select id="crash-stage"><option value="0">写数据后，writing 日志前</option><option value="1" selected>writing 日志持久化后，commit 前</option><option value="2">commit 的 WriteBatch 成功后</option><option value="3">open 恢复后，尚未再写</option></select><div class="state-grid"><div><small>普通 get 的主索引</small><output id="crash-main"></output></div><div><small>writing 日志</small><output id="crash-log"></output></div><div><small>再次启动</small><output id="crash-next"></output></div></div><p id="crash-note" class="note" aria-live="polite"></p><p class="lab-foot">以“旧版本 A、COW 新版本 B”为例；模拟索引状态，不模拟硬件掉电与 sync=false 的 WAL 持久性。</p></div>
+<h4>问题：数据、writing 日志、主索引是三个不同状态</h4>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">数据、主索引和 writing 日志分别何时变化？</div><div class="execution-scene" data-execution="recover" data-mode="recover" data-initial-step="0">
+    <div class="execution-heading"><strong>恢复：进程消失，磁盘记录仍在</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/meta/meta_store.rs"><code>meta/meta_store.rs:143-191</code></a>,352-360 · <a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>core/engine.rs:481-518</code></a></figcaption></figure>
+
+<p><code>persist_writing_chunk</code> 只写 writing key，不把未提交版本写入主索引；普通 <code>get</code> 仍返回旧主索引，首次创建但未提交则返回 None。数据写了一半就崩溃，不等于已经有成功持久化的 writing 日志。</p>
+<h4><code>Engine::open</code> 的恢复流程（<a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>core/engine.rs:31-77</code></a>）</h4>
+<ol>
+<li>打开 MetaStore，扫描 writing 日志。</li>
+<li><code>occupy_uncommitted_positions</code>：若未提交 Position 与主索引不同，临时加入反向索引与持久位图，让后续 Allocator 加载时保留该槽；同位置则无需重复占位。</li>
+<li>从 RocksDB 加载 Allocators，建立旧主索引引用和 writing 位置引用。</li>
+<li>在内存 <code>writing_list</code> 放入 <code>WritingHolder { abort: true }</code>，允许后续更新替换。</li>
+<li><code>vacate_uncommitted_positions</code>：仅撤销第 2 步临时增加的反向索引和位图，<strong>不删除 writing 日志</strong>；内存引用继续保护位置。</li>
+<li>执行版本迁移。</li>
+</ol>
+<p>保留日志使得“恢复后又一次崩溃、尚未再次写入”时，下次启动仍有恢复依据（<a class="source-link" href="../../src/storage/chunk_engine/src/meta/meta_store.rs"><code>meta/meta_store.rs:372-445</code></a>）。</p>
+<h4><code>abort: true</code> 如何解除写入死锁</h4>
+<p>关键在 <code>update_chunk</code> 的 writing_list 三路检查（<a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>engine.rs:443-465</code></a>）：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">writing_list 如何决定能否登记这次更新？</div><div class="execution-scene" data-execution="recover" data-mode="recover" data-initial-step="3">
+    <div class="execution-heading"><strong>恢复：进程消失，磁盘记录仍在</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>core/engine.rs:443-465</code></a></figcaption></figure>
+
+<h4>Drop（RAII）与崩溃恢复的关系——互补，各管一种故障</h4>
+<p><strong>Drop 处理进程存活时的异常退出；崩溃恢复处理进程死亡后的磁盘残留。</strong></p>
+<div class="table-scroll"><table class="tbl">
+<thead>
+<tr>
+<th></th>
+<th>Drop (RAII)</th>
+<th>崩溃恢复 (Engine::open)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>解决的故障</strong></td>
+<td>函数出错 / 协程 cancel（进程还活着）</td>
+<td>进程死亡（SIGKILL / 段错误 / 断电）</td>
+</tr>
+<tr>
+<td><strong>触发时机</strong></td>
+<td>WritingChunk 离开作用域的那一刻</td>
+<td>下次启动时</td>
+</tr>
+<tr>
+<td><strong>处理什么</strong></td>
+<td>内存中的 writing_list</td>
+<td>RocksDB 磁盘上的 uncommitted 日志</td>
+</tr>
+<tr>
+<td><strong>Drop 会执行吗</strong></td>
+<td>正常析构/栈展开时执行；abort、泄漏、跨 FFI 异常不保证</td>
+<td>❌ 不会——内存已消失</td>
+</tr>
+<tr>
+<td><strong>结果</strong></td>
+<td>abort=true 或移除条目</td>
+<td>重建 writing_list + abort=true</td>
+</tr>
+<tr>
+<td><strong>需要重启吗</strong></td>
+<td>不需要</td>
+<td>需要重启</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>正常运行时 Drop 的三种触发点</strong>（<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/writing_chunk.rs"><code>writing_chunk.rs:35-50</code></a>）：</p>
+<figure class="reading-diagram process-diagram execution-figure"><div class="diagram-title">WritingChunk 析构后的两种结果</div><div class="execution-scene" data-execution="recover" data-mode="recover" data-initial-step="1">
+    <div class="execution-heading"><strong>恢复：进程消失，磁盘记录仍在</strong><span>确定性教学数据 · 可逐步前进或回退</span></div>
+    <div class="execution-controls"><label>示例分支 <select class="execution-mode" aria-label="选择执行分支"></select></label><div class="execution-buttons"><button class="execution-prev" type="button">← 上一步</button><output class="execution-progress"></output><button class="execution-next" type="button">下一步 →</button><button class="execution-reset" type="button">重置</button></div></div>
+    <div class="execution-timeline" aria-label="执行阶段"></div>
+    <div class="execution-operation" role="status" aria-live="polite"></div>
+    <div class="execution-canvas"></div>
+    <div class="execution-legend"><span class="dot-old"></span>已有数据 / 引用 <span class="dot-new"></span>本步新增或改变 <span class="dot-empty"></span>未占用 / 可见范围外</div>
+    <p class="execution-boundary"></p>
+    <noscript><p>此处是程序内存与磁盘状态的逐步模拟，需要 JavaScript。完整机制可阅读配套 Markdown 文档。</p></noscript>
+    </div><figcaption>源码依据：<a class="source-link" href="../../src/storage/chunk_engine/src/alloc/writing_chunk.rs"><code>alloc/writing_chunk.rs:35-50</code></a> · <a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>core/engine.rs:31-77</code></a></figcaption></figure>
+
+<p><strong>崩溃时 Drop 不会执行</strong>——内存全部消失，writing_list 不存在了。但 RocksDB 磁盘上还有 <code>writing_chunk_key</code> 日志，所以需要 <code>Engine::open</code> 的崩溃恢复流程（上文的 ② ~ ⑤ 步）来补做：<strong>重建 writing_list 并标记 abort=true，达到与 Drop 相同的效果</strong>。</p>
+<p>一句话总结：<strong>Drop 是“实时保险”（进程存活时异常退出不泄漏），崩溃恢复是“事后补救”（重启时补建 abort 标记）——两者最终导向同一个状态：writing_list 里有 abort=true 的条目，后续写入不会被 "chunk is in writing" 卡住。</strong></p>
+<h4>恢复后如何继续</h4>
+<ul>
+<li>再写同一 chunk_id：允许替换 abort holder，成功 commit 后删除 writing 日志，旧对象引用归零后位置可复用。</li>
+<li>普通 <code>get</code>：读取主索引或缓存中的已提交旧版本；未提交的新建 chunk 不会因此成为普通读可见数据。</li>
+<li>暂无访问：writing holder 保留未提交位置引用；上层恢复、<code>reset_uncommitted</code> 或后续更新负责推进处理，不能假设无人访问时自动 GC。</li>
+</ul>
+<p>Drop 是进程内资源管理；重启扫描是持久化恢复。两者都不能替代上层链复制的版本校验与故障恢复协议。</p>
+<hr /></section>
+</section>
+
+<!-- ============================================================ -->
+<section id="sec-4"><h2>4. 核心机制速查</h2>
+<div class="table-scroll"><table class="tbl">
+<thead>
+<tr>
+<th>机制</th>
+<th>一句话</th>
+<th>代码位置</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Position 一个 u64 定位一切</strong></td>
+<td>chunkSize(24b)+cluster(8b)+group(24b)+index(8b)；零解析成本直接算磁盘偏移</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/types/position.rs"><code>position.rs:7-43</code></a></td>
+</tr>
+<tr>
+<td><strong>11 种 chunk 大小</strong></td>
+<td>64KiB 到 64MiB（2^n），每种独立的分配器和 cluster 文件</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/types/constants.rs"><code>constants.rs:3-8</code></a></td>
+</tr>
+<tr>
+<td><strong>Group = 256 chunk 槽</strong></td>
+<td>一个 group 256 个等大 chunk 槽位，位图管理</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/types/group_state.rs"><code>group_state.rs:5-11</code></a></td>
+</tr>
+<tr>
+<td><strong>level 优先分配</strong></td>
+<td>从最满的 level 开始分配（往已有数据的 group 里塞），减少碎片</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk_allocator.rs"><code>chunk_allocator.rs:99</code></a></td>
+</tr>
+<tr>
+<td><strong>COW vs safe_write</strong></td>
+<td>覆盖写/超容量走 COW（新 chunk）；追加写走 safe_write（原地）</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>engine.rs:386-434</code></a></td>
+</tr>
+<tr>
+<td><strong>两阶段写</strong></td>
+<td>update_chunk（写数据+日志，uncommitted）→ commit_chunk（原子 RocksDB 事务）</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>engine.rs:295/:481</code></a></td>
+</tr>
+<tr>
+<td><strong>writing_list 追踪</strong></td>
+<td>DashMap 按 prefix 分片，记录正在写的 chunk；abort=true 允许覆盖崩溃残留</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/alloc/writing_chunk.rs"><code>writing_chunk.rs:10</code></a></td>
+</tr>
+<tr>
+<td><strong>meta_cache</strong></td>
+<td>LockMap 分片锁缓存，get 优先查缓存，未命中走 RocksDB</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>engine.rs:32/:184</code></a></td>
+</tr>
+<tr>
+<td><strong>Compact = move_chunk</strong></td>
+<td>搬迁后空 group 入池，后台超限时再 PUNCH_HOLE</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>engine.rs:117-138</code></a></td>
+</tr>
+<tr>
+<td><strong>崩溃恢复</strong></td>
+<td>扫 writing chunk 日志 → 恢复引用 → 标记 abort=true 等待覆盖</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>engine.rs:42-77</code></a></td>
+</tr>
+<tr>
+<td><strong>chunk_id 取反做 key</strong></td>
+<td>使 RocksDB 字节序 = chunk_id 降序</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/meta/meta_key.rs"><code>meta_key.rs:28-34</code></a></td>
+</tr>
+<tr>
+<td><strong>PUNCH_HOLE 回收</strong></td>
+<td>fallocate(FALLOC_FL_PUNCH_HOLE) 归还物理空间给文件系统</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/file/cluster.rs"><code>cluster.rs:9/:43-61</code></a></td>
+</tr>
+<tr>
+<td><strong>引用计数</strong></td>
+<td>position_rc: ShardsMap<Position, u32>；Chunk clone/drop 调整 position_rc；Arc clone/drop 是另一层引用计数</td>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk_allocator.rs"><code>chunk_allocator.rs:13</code></a></td>
+</tr>
+</tbody>
+</table></div>
+<hr /></section>
+
+<!-- ============================================================ -->
+<section id="sec-5"><h2>5. 参考</h2>
+<h3 id="sec-5-1">5.1 FFI 接口（CXX 桥）</h3>
+<p><a class="source-link" href="../../src/storage/chunk_engine/src/cxx.rs"><code>cxx.rs</code></a>通过 <a href="https://cxx.rs/">CXX</a> 框架暴露给 C++ 侧调用：</p>
+<div class="table-scroll"><table class="tbl">
+<thead>
+<tr>
+<th>Rust 函数</th>
+<th>C++ 侧对应</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>create(path, ...)</code></td>
+<td><code>chunk_engine::create()</code>（StorageTargets 初始化）</td>
+<td>打开 Engine</td>
+</tr>
+<tr>
+<td><code>get_raw_chunk(id)</code></td>
+<td><code>ChunkEngine::queryChunk / aioPrepareRead</code></td>
+<td>查单个 chunk</td>
+</tr>
+<tr>
+<td><code>get_raw_chunks(reqs)</code></td>
+<td><code>Engine::get_raw_chunks</code>（FFI 批量入口）</td>
+<td>批量查</td>
+</tr>
+<tr>
+<td><code>update_raw_chunk(id, req)</code></td>
+<td><code>ChunkEngine::update</code></td>
+<td>第一阶段写</td>
+</tr>
+<tr>
+<td><code>commit_raw_chunk(chunk, sync)</code></td>
+<td><code>ChunkEngine::commit</code></td>
+<td>第二阶段提交</td>
+</tr>
+<tr>
+<td><code>query_raw_chunks(begin, end)</code></td>
+<td><code>ChunkEngine::queryChunks</code></td>
+<td>范围查询</td>
+</tr>
+<tr>
+<td><code>release_raw_chunk(ptr)</code></td>
+<td><code>Engine::release_raw_chunk</code></td>
+<td>释放 Arc 引用</td>
+</tr>
+<tr>
+<td><code>compact_groups()</code></td>
+<td>—</td>
+<td>后台 Compact</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>错误码映射</strong>（<a class="source-link" href="../../src/storage/chunk_engine/src/cxx.rs"><code>cxx.rs:153-166</code></a>）：Rust 的 Error enum 映射到 C++ 侧的 StorageCode（如 <code>ChainVersionMismatch → 4081</code>）。</p>
+<h3 id="sec-5-2">5.2 源码索引</h3>
+<div class="table-scroll"><table class="tbl">
+<thead>
+<tr>
+<th>文件</th>
+<th>行数</th>
+<th>职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/core/engine.rs"><code>core/engine.rs</code></a></td>
+<td>1705</td>
+<td>Engine 主入口：get/update/commit/compact/崩溃恢复</td>
+</tr>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/meta/meta_store.rs"><code>meta/meta_store.rs</code></a></td>
+<td>878</td>
+<td>MetaStore：RocksDB 封装、WriteBatch 事务</td>
+</tr>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/cxx.rs"><code>cxx.rs</code></a></td>
+<td>604</td>
+<td>CXX FFI 桥</td>
+</tr>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/meta/rocksdb.rs"><code>meta/rocksdb.rs</code></a></td>
+<td>314</td>
+<td>RocksDB 原始封装</td>
+</tr>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk.rs"><code>alloc/chunk.rs</code></a></td>
+<td>312</td>
+<td>Chunk 运行时对象：COW/safe_write/pread/pwrite</td>
+</tr>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/alloc/chunk_allocator.rs"><code>alloc/chunk_allocator.rs</code></a></td>
+<td>304</td>
+<td>位图分配器：GroupState 管理 + level 优先</td>
+</tr>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/alloc/allocator.rs"><code>alloc/allocator.rs</code></a></td>
+<td>258</td>
+<td>Allocator 外壳（Mutex + Cluster + Counter）</td>
+</tr>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/meta/meta_key.rs"><code>meta/meta_key.rs</code></a></td>
+<td>217</td>
+<td>RocksDB key 编码</td>
+</tr>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/alloc/allocators.rs"><code>alloc/allocators.rs</code></a></td>
+<td>200</td>
+<td>11 种 chunk 大小的分配器数组</td>
+</tr>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/alloc/group_allocator.rs"><code>alloc/group_allocator.rs</code></a></td>
+<td>190</td>
+<td>group 级分配/回收（fallocate/PUNCH_HOLE）</td>
+</tr>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/file/cluster.rs"><code>file/cluster.rs</code></a></td>
+<td>176</td>
+<td>单个数据文件：O_SYNC/O_DIRECT 双 fd、pread/pwrite</td>
+</tr>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/file/clusters.rs"><code>file/clusters.rs</code></a></td>
+<td>118</td>
+<td>256 个 cluster 文件管理</td>
+</tr>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/types/group_state.rs"><code>types/group_state.rs</code></a></td>
+<td>163</td>
+<td>256 bit 位图</td>
+</tr>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/types/position.rs"><code>types/position.rs</code></a></td>
+<td>117</td>
+<td>Position（u64 编码）</td>
+</tr>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/types/group_id.rs"><code>types/group_id.rs</code></a></td>
+<td>114</td>
+<td>GroupId（u64 编码）</td>
+</tr>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/types/chunk_meta.rs"><code>types/chunk_meta.rs</code></a></td>
+<td>84</td>
+<td>ChunkMeta（序列化结构）</td>
+</tr>
+<tr>
+<td><a class="source-link" href="../../src/storage/chunk_engine/src/alloc/writing_chunk.rs"><code>alloc/writing_chunk.rs</code></a></td>
+<td>124</td>
+<td>WritingChunk + Drop 的 abort 机制</td>
+</tr>
+</tbody>
+</table></div></section>
+
+<footer class="page-foot">
+  3FS 源码学习手册 · 22fca04 · 自包含离线页面 · 内容由 Markdown 构建 ·
+  发现不一致请以源码为准并对照 <a href="../../docs/review-notes/chunk_engine.md">review-notes</a>
+</footer>
+</main>
+</div>
+
+<script>
+'use strict';
+/* ============================================================
+ * 1) 目录导航 + scrollspy
+ * ============================================================ */
+(function initToc(){
+  var toc = document.getElementById('toc');
+  var items = [];                            /* id 的单一事实源是 <section> */
+  document.querySelectorAll('main section[id]').forEach(function(sec){
+    var h = sec.querySelector('h2, h3');
+    if(!h) return;
+    var clone = h.cloneNode(true);           /* 剔除徽标等装饰后再取标题 */
+    clone.querySelectorAll('.badge').forEach(function(b){ b.remove(); });
+    var a = document.createElement('a');
+    a.href = '#' + sec.id;
+    a.textContent = clone.textContent.trim();
+    a.className = (h.tagName === 'H2') ? 'lv2' : 'lv3';
+    a.setAttribute('data-target', sec.id);
+    toc.appendChild(a);
+    items.push({ id: sec.id, head: h, link: a });
+  });
+  function spy(){
+    var cur = null, y = window.scrollY + 130;
+    items.forEach(function(it){
+      if(it.head.getBoundingClientRect().top + window.scrollY <= y) cur = it.id;
+    });
+    items.forEach(function(it){ it.link.classList.toggle('active', it.id === cur); });
+  }
+  var tick = false;
+  window.addEventListener('scroll', function(){
+    if(!tick){ tick = true; requestAnimationFrame(function(){ spy(); tick = false; }); }
+  }, {passive:true});
+  spy();
+})();
+
+/* 2) 定位推演：原生 HTML 面板，编号步骤、键盘导航、无脚本完整正文。 */
+(function initSteppers(){
+  document.querySelectorAll('[data-stepper]').forEach(function(root){
+    var captions = root.querySelectorAll('.captions > li');
+    var data = root.querySelector('.steps-data');
+    if(!data || !captions.length) return;
+    var steps = JSON.parse(data.textContent).steps;
+    var scenes = root.querySelectorAll('[data-scene-step]');
+    if(steps.length !== captions.length || steps.length !== scenes.length) return;
+    var names = ['选容量','定 group','编码 Position','算偏移','选文件与写入'];
+    var idx = 0;
+    var panel = document.createElement('div');
+    panel.className = 'st-panel';
+    panel.innerHTML = '<div class="st-caption" aria-live="polite"></div><div class="st-note"></div><div class="st-btns"><button type="button" class="prev">← 上一步</button><button type="button" class="next primary">下一步 →</button><button type="button" class="reset">重播</button><span class="st-progress"></span></div><p class="st-hint">聚焦推演区域后，可用键盘 ← / → 切换步骤。</p>';
+    var nav = document.createElement('div'); nav.className = 'scene-nav'; nav.setAttribute('role','group');nav.setAttribute('aria-label','推演步骤');
+    var tabs = names.map(function(name,i){var btn=document.createElement('button');btn.type='button';btn.textContent=(i+1)+'. '+name;btn.addEventListener('click',function(){apply(i);});nav.appendChild(btn);return btn;});
+    root.insertBefore(nav,root.firstChild);root.appendChild(panel);
+    function apply(i){
+      idx=Math.max(0,Math.min(steps.length-1,i));
+      root.querySelectorAll('.st-hl,.st-on').forEach(function(el){el.classList.remove('st-hl','st-on');});
+      scenes.forEach(function(scene,j){scene.hidden=j!==idx;});
+      (steps[idx].highlight||[]).forEach(function(id){var el=root.querySelector('#'+id);if(el)el.classList.add('st-hl');});
+      Object.keys(steps[idx].activate||{}).forEach(function(id){var el=root.querySelector('#'+id);if(el)el.classList.add('st-on');});
+      tabs.forEach(function(btn,j){if(j===idx)btn.setAttribute('aria-current','step');else btn.removeAttribute('aria-current');});
+      panel.querySelector('.st-caption').innerHTML=captions[idx].innerHTML;
+      panel.querySelector('.st-note').textContent='代码依据：'+steps[idx].note;
+      panel.querySelector('.st-progress').textContent=(idx+1)+' / '+steps.length;
+      panel.querySelector('.prev').disabled=idx===0;
+      panel.querySelector('.next').disabled=idx===steps.length-1;
+    }
+    panel.querySelector('.prev').addEventListener('click',function(){apply(idx-1);});
+    panel.querySelector('.next').addEventListener('click',function(){apply(idx+1);});
+    panel.querySelector('.reset').addEventListener('click',function(){apply(0);});
+    root.addEventListener('keydown',function(e){if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;if(e.key==='ArrowRight'){apply(idx+1);e.preventDefault();}if(e.key==='ArrowLeft'){apply(idx-1);e.preventDefault();}});
+    root.classList.add('live');apply(0);
+  });
+})();
+
+/* ============================================================
+ * 3) 磁盘目录下钻（动画 #1）
+ * ============================================================ */
+(function initDrill(){
+  var SIZES = [
+    [65536,'64KiB'],[131072,'128KiB'],[262144,'256KiB'],[524288,'512KiB'],[1048576,'1MiB'],
+    [2097152,'2MiB'],[4194304,'4MiB'],[8388608,'8MiB'],[16777216,'16MiB'],[33554432,'32MiB'],[67108864,'64MiB']
+  ];
+  var fmtMiB = function(bytes){ return (bytes / 1048576) >= 1 ? (bytes / 1048576) + 'MiB' : (bytes / 1024) + 'KiB'; };
+  var st = { level: 0, sizeIdx: null, cluster: null, group: null };
+
+  var stage = document.getElementById('drill-stage');
+  var crumbsEl = document.getElementById('drill-crumbs');
+  var infoEl = document.getElementById('drill-info');
+  var backB = document.getElementById('drill-back');
+  if(!stage) return;
+
+  function hex2(n){ return n.toString(16).toUpperCase().padStart(2,'0'); }
+
+  function setInfo(title, body, src){
+    infoEl.innerHTML = '<div class="di-title">' + title + '</div><div class="di-body">' + body + '</div>' +
+      (src ? '<div class="di-src src-ref">' + src + '</div>' : '');
+  }
+
+  function crumbs(){
+    crumbsEl.innerHTML = '';
+    function add(label, go, cur){
+      var s = document.createElement('button');
+      s.type = 'button'; s.disabled = !!cur;
+      s.className = 'crumb' + (cur ? ' cur' : '');
+      s.textContent = label;
+      if(go) s.addEventListener('click', go);
+      crumbsEl.appendChild(s);
+    }
+    add('target/', function(){ st.level = 0; render(); });
+    if(st.level >= 1 && st.sizeIdx !== null){
+      crumbsEl.insertAdjacentHTML('beforeend','<span class="sep">▸</span>');
+      add(SIZES[st.sizeIdx][1] + '/', function(){ st.level = 1; render(); }, st.level === 1);
+    }
+    if(st.level >= 2 && st.cluster !== null){
+      crumbsEl.insertAdjacentHTML('beforeend','<span class="sep">▸</span>');
+      add('cluster ' + hex2(st.cluster), function(){ st.level = 2; render(); }, st.level === 2);
+    }
+    if(st.level >= 3 && st.group !== null){
+      crumbsEl.insertAdjacentHTML('beforeend','<span class="sep">▸</span>');
+      add('group #' + st.group, null, true);
+    }
+  }
+
+  function render(){
+    crumbs();
+    backB.disabled = st.level === 0;
+    backB.style.display = st.level === 0 ? 'none' : '';
+    stage.innerHTML = '';
+
+    if(st.level === 0){
+      var g = document.createElement('div');
+      g.className = 'dirgrid';
+      var meta = document.createElement('button');
+      meta.type = 'button';
+      meta.className = 'dcell metacell';
+      meta.innerHTML = '<span class="nm">meta/</span><span class="ds">RocksDB<br>WAL + SST</span>';
+      meta.addEventListener('click', function(){
+        setInfo('meta/ — RocksDB 数据库目录',
+          '存放全部 chunk 元数据（6 类业务 key：主索引/位图/反向索引/用量/时间索引/崩溃日志，另有配置 key，见 <a href="#sec-2-6">2.6 节</a>）。Engine::open 时以 path.join("meta") 打开。',
+          'core/engine.rs:31-44');
+      });
+      g.appendChild(meta);
+      SIZES.forEach(function(s, i){
+        var c = document.createElement('button');
+          c.type = 'button';
+        c.className = 'dcell';
+        c.innerHTML = '<span class="nm">' + s[1] + '/</span><span class="ds">256 个数据文件</span>';
+        c.addEventListener('click', function(){ st.sizeIdx = i; st.level = 1; st.cluster = null; st.group = null; render(); });
+        g.appendChild(c);
+      });
+      stage.appendChild(g);
+      setInfo('磁盘根目录（一个 storage target）',
+        '这里只有两类东西：<strong>meta/（元数据）</strong>与 <strong>11 个 chunkSize 目录（数据）</strong>。目录名就是 chunkSize 的字符串形式。点任意目录下钻。',
+        'alloc/allocators.rs:12-24,33 · types/constants.rs:3-8');
+      return;
+    }
+
+    if(st.level === 1){
+      var size = SIZES[st.sizeIdx];
+      var fg = document.createElement('div');
+      fg.className = 'filegrid';
+      for(var i = 0; i < 256; i++){
+        (function(n){
+          var c = document.createElement('button');
+          c.type = 'button';
+          c.className = 'fcell';
+          c.textContent = hex2(n);
+          c.addEventListener('click', function(){ st.cluster = n; st.level = 2; st.group = null; render(); });
+          fg.appendChild(c);
+        })(i);
+      }
+      stage.appendChild(fg);
+      setInfo(size[1] + '/ — 256 个 cluster 数据文件',
+        '文件名是两位十六进制 <code>00…FF</code>（clusters.rs:30）。每个文件内可容纳最多 2²⁴ 个 group，按需 fallocate 扩展。点任一文件下钻。',
+        'file/clusters.rs:18,29-32');
+      return;
+    }
+
+    if(st.level === 2){
+      var sz = SIZES[st.sizeIdx];
+      var gb = document.createElement('div');
+      gb.className = 'groupband';
+      var ALLOC = [0, 1, 2];   /* 演示: 前 3 个 group 已分配 */
+      for(var k = 0; k < 12; k++){
+        (function(n){
+          var c = document.createElement('button');
+          c.type = 'button';
+          var alloc = ALLOC.indexOf(n) >= 0;
+          c.className = 'gcell' + (alloc ? ' allocated' : '');
+          c.innerHTML = '<strong>group #' + n + '</strong><span>' + (alloc ? fmtMiB(sz[0] * 256) : '空洞') + '</span>';
+          c.addEventListener('click', function(){
+            if(!alloc){
+              setInfo('group #' + n + ' — 未分配（空洞）',
+                'PUNCH_HOLE 回收后或从未分配的状态：逻辑长度还在（KEEP_SIZE），但物理空间已归还文件系统，读回来是零。',
+                'file/cluster.rs:9,43-61');
+            } else { st.group = n; st.level = 3; render(); }
+          });
+          gb.appendChild(c);
+        })(k);
+      }
+      gb.insertAdjacentHTML('beforeend','<span class="ellipsis">⋯</span><div class="group-limit"><strong>编号上限</strong><span>2²⁴ 个 group</span></div>');
+      stage.appendChild(gb);
+      setInfo('cluster 文件 ' + hex2(st.cluster) + ' 内部 — group 逻辑分区',
+        '一个 group = chunkSize × 256 = ' + fmtMiB(sz[0] * 256) + ' 的逻辑空间（<span class="term" data-tip="分配=fallocate 预留物理空间；回收=PUNCH_HOLE 归还。见 2.1 深读。">不是文件</span>）。绿色=已 fallocate，白色=空洞。点绿色 group 下钻。',
+        'types/group_id.rs:38-40 · file/cluster.rs:43-61');
+      return;
+    }
+
+    /* level 3: 槽位 */
+    var s3 = SIZES[st.sizeIdx];
+    var sg = document.createElement('div');
+    sg.className = 'slotgrid';
+    for(var j = 0; j < 256; j++){
+      (function(n){
+        var c = document.createElement('button');
+          c.type = 'button';
+        var used = ((n * 13 + 5) % 7) < 4;   /* 确定性示意图案 */
+        c.className = 'scell' + (used ? ' used' : '');
+        c.title = '槽 #' + n + (used ? '（占用）' : '（空闲）');
+        c.setAttribute('aria-label', c.title);
+        c.addEventListener('click', function(){
+          sg.querySelectorAll('.scell.cur').forEach(function(x){ x.classList.remove('cur'); });
+          c.classList.add('cur');
+          setInfo('槽 #' + n + (used ? '（占用）' : '（空闲）'),
+            '一个 ' + s3[1] + ' 的数据槽。它的磁盘偏移 = chunkSize × (group×256 + index) = ' + s3[1] + ' × ' + (st.group * 256 + n) +
+            '（position.rs:40-42）。占用状态由 GroupState 的 256 bit 位图记录——那是 <a href="#sec-2-3">2.3 节</a>的主角。',
+            'types/group_state.rs · types/position.rs:40-42');
+        });
+        sg.appendChild(c);
+      })(j);
+    }
+    stage.appendChild(sg);
+    setInfo('group #' + st.group + ' 内部 — 256 个 chunk 槽位',
+        '蓝色=占用（示意图案），白色=空闲。真实占用由 GroupState 位图在内存与 RocksDB 双份维护。点任一槽位看它的偏移计算。',
+        'types/group_state.rs');
+    /* 重新激活 term tooltip（动态内容） */
+  }
+
+  backB.addEventListener('click', function(){
+    if(st.level === 1){ st.level = 0; }
+    else if(st.level === 2){ st.level = 1; }
+    else if(st.level === 3){ st.level = 2; }
+    render();
+  });
+  render();
+})();
+
+/* ============================================================
+ * 4) 位编码计算器（动画 #2）
+ * ============================================================ */
+(function initBits(){
+  var root = document.getElementById('bits-app');
+  if(!root) return;
+  var SIZES = [
+    [65536,'64KiB'],[131072,'128KiB'],[262144,'256KiB'],[524288,'512KiB'],[1048576,'1MiB'],
+    [2097152,'2MiB'],[4194304,'4MiB'],[8388608,'8MiB'],[16777216,'16MiB'],[33554432,'32MiB'],[67108864,'64MiB']
+  ];
+  var fmt = function(n){ return n.toString(16).toUpperCase().padStart(16,'0').replace(/(.{4})(?=.)/g,'$1_'); };
+  var fmtFull = function(n){ return n.toLocaleString('en-US'); };
+  var state = { mode:'position', size:524288, cluster:7, group:233, index:17 };
+
+  var FIELDS = {
+    groupid: [
+      { key:'size',    name:'chunkSize', bits:32, desc:'chunkSize 的字节数原值（如 512KiB=0x80000）。决定 11 个目录中的哪一个。',
+        mask:'0xFFFFFFFF_00000000', pick:'Size(u64 >> 32)', src:'group_id.rs:21-23' },
+      { key:'group',   name:'group 序号', bits:24, desc:'cluster 文件内第几个 group 分区（一个分区 = chunkSize×256 字节）。',
+        mask:'0x00000000_FFFFFF00', pick:'(u64 & 0xFFFFFFFF) >> 8', src:'group_id.rs:29-31' },
+      { key:'cluster', name:'cluster', bits:8, desc:'256 个数据文件中的哪一个（目录内文件名 00…FF）。',
+        mask:'0x00000000_000000FF', pick:'u64 & 0xFF', src:'group_id.rs:25-27' }
+    ],
+    position: [
+      { key:'size',    name:'chunkSize（高 24 位）', bits:24, desc:'chunkSize 的高 24 位。恢复时 Size((u64>>40)<<8)——低 8 位被 cluster 借住，但 chunkSize ≥ 2¹⁶ 恒为 256 的倍数，位移无损。',
+        mask:'0xFFFFFF00_00000000', pick:'Size((u64 >> 40) << 8)', src:'position.rs:24-26' },
+      { key:'cluster', name:'cluster', bits:8, desc:'借住 chunkSize 字段低 8 位（bits 39:32）。256 个文件中的哪一个。',
+        mask:'0x000000FF_00000000', pick:'(u64 >> 32) & 0xFF', src:'position.rs:28-30' },
+      { key:'group',   name:'group 序号', bits:24, desc:'同 GroupId 的 group 字段，位置不变（bits 31:8）。',
+        mask:'0x00000000_FFFFFF00', pick:'(u32部分) >> 8', src:'position.rs:32-34' },
+      { key:'index',   name:'index', bits:8, desc:'group 内第几个 chunk 槽位（0…255），住在 GroupId 里 cluster 原来的位置。',
+        mask:'0x00000000_000000FF', pick:'u64 & 0xFF', src:'position.rs:36-38' }
+    ]
+  };
+
+  var bar = document.getElementById('bits-bar');
+  var flexEl = document.getElementById('bits-flex');
+  var inSize = document.getElementById('in-size');
+  var inCluster = document.getElementById('in-cluster');
+  var inGroup = document.getElementById('in-group');
+  var inIndex = document.getElementById('in-index');
+  var inU64 = document.getElementById('in-u64');
+  var hexEl = document.getElementById('bits-hex');
+  var decEl = document.getElementById('bits-dec');
+  var calcEl = document.getElementById('bits-calc');
+  var detailEl = document.getElementById('bits-detail');
+  var selectedKey = null;
+
+  SIZES.forEach(function(s, i){
+    var o = document.createElement('option');
+    o.value = s[0]; o.textContent = s[1];
+    inSize.appendChild(o);
+  });
+
+  function encode(){
+    if(state.mode === 'groupid'){
+      return (BigInt(state.size) << 32n) | (BigInt(state.group) << 8n) | BigInt(state.cluster);
+    }
+    var gid = (BigInt(state.size) << 32n) | (BigInt(state.group) << 8n) | BigInt(state.cluster);
+    return (gid & ~0xFFn) | BigInt(state.index) | (BigInt(state.cluster) << 32n);   /* position.rs:13-16 */
+  }
+  function fieldVal(key){
+    if(key === 'size') return state.mode === 'groupid' ? state.size : state.size;
+    if(key === 'cluster') return state.cluster;
+    if(key === 'group') return state.group;
+    return state.index;
+  }
+  function render(){
+    var u = encode();
+    var fields = FIELDS[state.mode];
+    inIndex.disabled = state.mode === 'groupid';
+    /* 位段条（宽度 ∝ 位数） */
+    bar.innerHTML = '';
+    fields.forEach(function(f){
+      var seg = document.createElement('button');
+      seg.type = 'button'; seg.setAttribute('aria-label', f.name + '，' + f.bits + ' 位，查看编码说明');
+      seg.className = 'seg ' + f.key;
+      seg.style.flexGrow = f.bits; seg.style.flexBasis = '0';
+      seg.innerHTML = '<span class="sname">' + f.name + '</span><span class="sbits">' + f.bits + ' bit</span>' +
+        '<span class="sval">0x' + fieldVal(f.key).toString(16).toUpperCase() + '</span>';
+      if(selectedKey === f.key) seg.classList.add('sel');
+      seg.addEventListener('click', function(){ selectedKey = f.key; renderDetail(f); render(); });
+      bar.appendChild(seg);
+    });
+    /* 十六进制按字段着色 */
+    var h = u.toString(16).toUpperCase().padStart(16,'0');
+    var spans = [], pos = 0;
+    fields.forEach(function(f){
+      var nHex = f.bits / 4;
+      spans.push('<span class="hx ' + f.key + '">' + h.substr(pos, nHex) + '</span>');
+      pos += nHex;
+    });
+    hexEl.innerHTML = 'u64 = 0x' + spans.join('');
+    decEl.textContent = '= ' + fmtFull(u) + ' (十进制)';
+    if(document.activeElement !== inU64) inU64.value = '0x' + fmt(u);   /* 输入中不回写 */
+    /* 换算 */
+    var sizeName = SIZES.filter(function(s){ return s[0] === state.size; })[0][1];
+    if(state.mode === 'groupid'){
+      calcEl.innerHTML = 'group 起点偏移 = chunkSize × group × 256 = ' + sizeName + ' × ' + state.group + ' × 256 = ' + fmtFull(BigInt(state.size) * BigInt(state.group) * 256n) + ' 字节<br>' +
+        'group 总大小 = chunkSize × 256 = ' + fmtFull(BigInt(state.size) * 256n) + ' 字节（' + (state.size * 256 / 1048576) + 'MiB）';
+    } else {
+      calcEl.innerHTML = 'chunk 槽位偏移 = chunkSize × (group × 256 + index) = ' + sizeName + ' × ' + (state.group * 256 + state.index) +
+        ' = ' + fmtFull(BigInt(state.size) * BigInt(state.group * 256 + state.index)) + ' 字节（≈ ' +
+        (Number(BigInt(state.size) * BigInt(state.group * 256 + state.index)) / 1073741824).toFixed(1) + ' GiB）';
+    }
+  }
+  function renderDetail(f){
+    detailEl.innerHTML = '<div class="table-scroll"><table>' +
+      '<tr><td>字段</td><td><strong>' + f.name + '</strong>（' + f.bits + ' bit）</td></tr>' +
+      '<tr><td>掩码</td><td><code>' + f.mask + '</code></td></tr>' +
+      '<tr><td>提取式</td><td><code>' + f.pick + '</code></td></tr>' +
+      '<tr><td>当前值</td><td>' + fieldVal(f.key) + '</td></tr>' +
+      '<tr><td>磁盘含义</td><td>' + f.desc + '</td></tr>' +
+      '<tr><td>代码</td><td class="src-ref">' + f.src + '</td></tr></table></div>';
+  }
+
+  root.querySelectorAll('.bits-tabs button').forEach(function(b){
+    b.addEventListener('click', function(){
+      state.mode = b.getAttribute('data-mode');
+      root.querySelectorAll('.bits-tabs button').forEach(function(x){ x.classList.toggle('on', x === b); });
+      selectedKey = null;
+      render();
+      detailEl.innerHTML = '<span style="color:var(--muted)">↑ 点击上方任一位段，这里显示它的掩码、提取式与磁盘含义</span>';
+    });
+  });
+  function bindNum(el, key, max){
+    el.addEventListener('input', function(){
+      var v = el.value.trim() === '' ? NaN : Number(el.value);
+      var invalid = !Number.isInteger(v) || v < 0 || v > max;
+      el.classList.toggle('bad', invalid); el.setAttribute('aria-invalid', String(invalid));
+      el.setAttribute('aria-describedby','bits-detail');
+      if(invalid) detailEl.textContent = '请输入 0 到 ' + max + ' 之间的整数。';
+      if(!invalid){ state[key] = v; render(); }
+    });
+  }
+  bindNum(inCluster, 'cluster', 255);
+  bindNum(inGroup, 'group', 16777215);
+  bindNum(inIndex, 'index', 255);
+  inSize.addEventListener('change', function(){ state.size = parseInt(inSize.value, 10); render(); });
+  inU64.addEventListener('input', function(){
+    var t = inU64.value.trim().replace(/_/g,'');
+    var v = null;
+    if(/^0x[0-9a-fA-F]+$/.test(t)) v = BigInt(t);
+    else if(/^\d+$/.test(t)) v = BigInt(t);
+    if(v === null || v < 0n || v > 0xFFFFFFFFFFFFFFFFn){ inU64.classList.add('bad'); inU64.setAttribute('aria-invalid','true'); detailEl.textContent='请输入有效的十进制或十六进制 u64。'; return; }
+    var decodedSize = state.mode === 'groupid' ? Number(v >> 32n) : Number((v >> 40n) << 8n);
+    if(!SIZES.some(function(x){return x[0] === decodedSize;})){
+      inU64.classList.add('bad'); inU64.setAttribute('aria-invalid','true');
+      detailEl.textContent = '这个 u64 的大小字段不在 64KiB 到 64MiB 的 11 档中。'; return;
+    }
+    inU64.classList.remove('bad'); inU64.setAttribute('aria-invalid','false');
+    /* 解码（group_id.rs:21-31 / position.rs:24-38） */
+    if(state.mode === 'groupid'){
+      state.size = Number(v >> 32n) || state.size;
+      state.cluster = Number(v & 0xFFn);
+      state.group = Number((v & 0xFFFFFFFFn) >> 8n);
+      var gi = SIZES.findIndex(function(s){ return s[0] === state.size; });
+      if(gi >= 0) inSize.value = String(state.size);
+    } else {
+      var sizeGuess = Number((v >> 40n) << 8n);
+      var pi = SIZES.findIndex(function(s){ return s[0] === sizeGuess; });
+      if(pi >= 0){ state.size = sizeGuess; inSize.value = String(sizeGuess); }
+      state.cluster = Number((v >> 32n) & 0xFFn);
+      state.group = Number((v >> 8n) & 0xFFFFFFn);
+      state.index = Number(v & 0xFFn);
+    }
+    inCluster.value = state.cluster; inGroup.value = state.group; inIndex.value = state.index;
+    render();
+  });
+  root.querySelectorAll('.bits-ex button').forEach(function(b){
+    b.addEventListener('click', function(){
+      if(b.getAttribute('data-ex') === 'test'){
+        state.size = 65536; state.cluster = 23; state.group = 233; state.index = 223;
+      } else {
+        state.size = 524288; state.cluster = 0; state.group = 0; state.index = 0;
+      }
+      inSize.value = String(state.size);
+      inCluster.value = state.cluster; inGroup.value = state.group; inIndex.value = state.index;
+      render();
+    });
+  });
+  inSize.value = String(state.size);
+  render();
+})();
+</script>
+<script>
+'use strict';
+// Pure learning simulations. No disk writes, network requests or persisted user data.
+(() => {
+  const byId=id=>document.getElementById(id);
+  const cells=Array.from({length:256},(_,i)=>i<117 && i%5!==0);
+  const grid=byId('bitmap-grid');
+  let selectedSlot=null;
+  function describeSlot(){if(selectedSlot!==null)byId('bitmap-selection').textContent=`槽 #${selectedSlot} · 第 ${Math.floor(selectedSlot/16)+1} 行 / 第 ${selectedSlot%16+1} 列 · ${cells[selectedSlot]?'已占用':'空闲'}`;}
+  function paint(){
+    const count=cells.filter(Boolean).length;
+    [...grid.children].forEach((b,i)=>{b.setAttribute('aria-pressed',String(cells[i]));b.setAttribute('aria-label',`槽 ${i}，${cells[i]?'已占用':'空闲'}`);});
+    byId('bitmap-status').textContent=`${count} / 256 · ${count===256?'full_groups（level() = 4）':`active level ${Math.floor(count/64)}`} · 持久位图 32B`;
+    byId('bitmap-allocate').disabled=count===256;describeSlot();
+  }
+  cells.forEach((_,i)=>{const b=document.createElement('button');b.type='button';b.addEventListener('focus',()=>{selectedSlot=i;describeSlot();});b.addEventListener('mouseenter',()=>{selectedSlot=i;describeSlot();});b.addEventListener('click',()=>{selectedSlot=i;cells[i]=!cells[i];paint();});grid.append(b);});
+  byId('bitmap-allocate').addEventListener('click',()=>{const i=cells.indexOf(false);if(i>=0){selectedSlot=i;cells[i]=true;}paint();});
+  byId('bitmap-reset').addEventListener('click',()=>{cells.fill(false);paint();});paint();
+  function capacity(){
+    const n=Number(byId('alloc-size').value);
+    byId('alloc-result').textContent=!Number.isSafeInteger(n)||n<0?'请输入非负整数字节数。':n>67108864?'InvalidArg：需要的长度超过 64MiB。':(()=>{const shift=Math.max(16,Math.ceil(Math.log2(Math.max(n,1))));return `Allocator[${shift-16}] · ${2**shift/1024} KiB · 一个 group = ${2**shift*256/1048576} MiB`;})();
+  }
+  byId('alloc-size').addEventListener('input',capacity);capacity();
+  function decision(){
+    const [old,cap,offset,len]=['old','cap','offset','length'].map(x=>Number(byId('write-'+x).value));
+    let result;
+    if([old,cap,offset,len].some(x=>!Number.isSafeInteger(x)||x<0)||old>cap||cap>67108864||cap<65536||!Number.isInteger(Math.log2(cap))||offset+len>67108864)result='请输入有效的非负整数：旧长度 ≤ 旧容量，容量为 64KiB–64MiB 的 2 次幂，终点 ≤ 64MiB。';
+    else if(byId('write-remove').checked)result='clone 旧 Chunk → 不写数据；commit 时删除元数据。';
+    else if(byId('write-sync').checked)result='COW → is_syncing 优先进入新位置写入，skip_read=true。';
+    else if(len>0&&offset<old)result='COW → length > 0 且 offset < old.len，写入新位置。';
+    else if(offset+len>cap)result='COW → offset + length 超过旧容量，重新选择大小档。';
+    else if(byId('write-truncate').checked&&offset<old)result='safe_write 截短 → 重算保留前缀 checksum，仅更新逻辑长度。';
+    else result='safe_write → 复用旧 Position；直接追加或尾块合并取决于实际缓冲区与长度对齐。';
+    byId('decision-result').textContent=result;
+  }
+  byId('decision-lab').querySelectorAll('input').forEach(x=>x.addEventListener('input',decision));decision();
+  const crash=[
+    ['旧版本 A','无','无 writing 记录可扫描','B 的数据尚未发布；没有日志保护的新槽可被复用。'],
+    ['旧版本 A','B，uncommitted=true','临时占位 → 加载 → abort holder','正常 get 读 A；writing 日志描述 B，不代表 B 已进入主索引。'],
+    ['新版本 B','已删除','按已提交元数据加载','WriteBatch 把主索引发布与日志删除原子组合；持久性仍取决于 sync 参数和存储栈。'],
+    ['旧版本 A','仍保留 B','再次扫描恢复 B 的 holder','vacate 只撤销临时位图与反向索引，不删 writing 日志，所以连续重启仍可恢复。']
+  ];
+  function showCrash(){const s=crash[Number(byId('crash-stage').value)];['crash-main','crash-log','crash-next','crash-note'].forEach((id,i)=>byId(id).textContent=s[i]);}
+  byId('crash-stage').addEventListener('change',showCrash);showCrash();
+  const progress=byId('reading-progress');function update(){const max=document.documentElement.scrollHeight-innerHeight;progress.style.width=`${max>0?scrollY/max*100:0}%`;}
+  addEventListener('scroll',update,{passive:true});addEventListener('resize',update);update();
+})();
+
+'use strict';
+// A pedagogical model, not storage code. Each step redraws a complete state, so reversing is deterministic.
+(()=>{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const modes={alloc:[['cross','191 → 192：level 2 换到 level 3'],['full','255 → 256：移入 full_groups'],['pool','复用已预分配空 group'],['slow','空池：fallocate 新 group'],['denied','空池且禁止分配：NoSpace']],write:[['cow','覆盖写：COW 到新槽'],['append','对齐追加：复用旧槽'],['truncate','截短：只改逻辑长度'],['create','新建 chunk：首次发布'],['remove','删除：移除主索引']],read:[['read','常规 AIO + RDMA 读取']],compact:[['compact','搬迁成功 → 空池 → 打洞'],['held','旧读者尚未释放引用'],['raced','被并发更新抢先替换']],recover:[['recover','COW 日志持久化后崩溃'],['new','新建但尚未 commit'] ]};
+const labels={alloc:['请求','选 group','取得 group','找空 bit','置位','换档','返回位置'],write:['旧版本','预留位置','数据 IO','写日志','commit','释放旧引用'],read:['取得引用','提交 AIO','读盘完成','RDMA Write','应用收到'],compact:['稀疏组','冻结','复制','切换索引','释放引用','空组回池','后台打洞'],recover:['崩溃前','进程死亡','临时占位','加载引用','撤销占位','再次重启']};
+const pill=(text,kind='')=>`<span class="object-token ${kind}">${esc(text)}</span>`;
+const field=(label,value,changed=false)=>`<div class="state-field${changed?' state-changed':''}"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`;
+const zone=(label,body,extra='')=>`<section class="state-zone ${extra}"><h5>${label}</h5>${body}</section>`;
+const arrow=(label,active=false)=>`<div class="state-transfer${active?' transfer-active':''}"><span aria-hidden="true">↓</span><strong>${esc(label)}</strong></div>`;
+const kv=(rows)=>`<div class="kv-store">${rows.map(([key,value,changed])=>`<div class="kv-row${changed?' state-changed':''}"><span>${esc(key)}</span><b aria-hidden="true">→</b><strong>${esc(value)}</strong></div>`).join('')}</div>`;
+function bitgrid(count,selected=-1,changed=false,words=false){
+ let cells=Array.from({length:256},(_,i)=>`<span class="bit-cell ${i<count?'bit-used':''} ${i===selected?'bit-selected':''} ${changed&&i===selected?'bit-new':''}" title="槽 ${i}：${i<count?'1 已占用':'0 空闲'}" aria-label="槽 ${i}：${i<count?'1 已占用':'0 空闲'}"></span>`);
+ if(words)return '<div class="word-groups">'+Array.from({length:4},(_,w)=>`<div class="word-group"><span>u64[${w}] · bit ${w*64}–${w*64+63}</span><div class="word-bits">${cells.slice(w*64,w*64+64).join('')}</div></div>`).join('')+'</div>';
+ return `<div class="physical-slots" role="img" aria-label="256 槽中 ${count} 个已有数据">${cells.join('')}</div>`;
+}
+function bytes(values,len=values.length,highlight=[]){return '<div class="byte-strip">'+values.map((v,i)=>`<div class="byte-cell${i>=len?' byte-outside':''}${highlight.includes(i)?' byte-new':''}"><small>${i*4}K</small><strong>${esc(v||'∅')}</strong></div>`).join('')+'</div>';}
+function slots(values,highlight=[]){return '<div class="byte-strip chunk-slots">'+values.map((v,i)=>`<div class="byte-cell${v==='∅'?' byte-outside':''}${highlight.includes(i)?' byte-new':''}"><small>槽 ${i}</small><strong>${esc(v)}</strong></div>`).join('')+'</div>';}
+const sub=(label,body)=>`<div class="state-subsystem"><h6>${label}</h6>${body}</div>`;
+function alloc(mode,s){
+ const slow=mode==='slow'||mode==='denied', pool=mode==='pool', target=slow?8:pool?20:7;
+ const base=slow||pool?0:mode==='full'?255:191;const slot=base;
+ const denied=mode==='denied'&&s>=2, acquired=s>=2&&!denied, set=s>=4&&!denied;
+ const n=base+(set?1:0), reclass=s>=5&&!denied, result=s>=6&&!denied;
+ const levelBefore=Math.floor(base/64),levelAfter=n===256?'full':Math.floor(n/64);
+ const levels=Array.from({length:4},(_,i)=>i).reverse().map(l=>{
+  let chips=[];
+  if(!slow&&!pool&&l===(reclass?levelAfter:levelBefore))chips.push(pill(`g${target} · ${n}/256`,'token-selected'));
+  if(acquired&&(slow||pool)&&l===0)chips.push(pill(`g${target} · ${n}/256`,'token-selected'));
+  if(!slow&&!pool&&l===2)chips.push(pill('g42 · 150/256'));
+  return `<div class="level-bucket ${s>=1&&!slow&&!pool&&l===levelBefore?'bucket-scanned':''}"><strong>level ${l}</strong><div>${chips.join('')||'<span class="empty-set">∅</span>'}</div></div>`;
+ }).join('');
+ const full=pill('g9 · 256/256')+(reclass&&levelAfter==='full'?pill(`g${target} · 256/256`,'token-selected'):'');
+ const collection=`<div class="level-collections">${levels}</div><div class="set-row"><strong>full_groups</strong>${full}</div><div class="set-row"><strong>allocated_groups</strong>${pool&&!acquired?pill('g20 · 空组'):'<span class="empty-set">∅</span>'}</div>`;
+ const pos=(65536n<<32n)|(3n<<32n)|(BigInt(target)<<8n)|BigInt(slot);
+ const offset=65536*(target*256+slot);
+ const mem=zone('进程内存 · Allocator[0] · 64KiB',field('Mutex',s===0?'尚未取得':s<6?'持有中':'本次调用返回',s===1)+collection+
+ arrow(`选中 g${target} → 查看它的 GroupState`,s>=2)+sub(`GroupState(g${target}) · 每个格子是一个 bit`,bitgrid(n,s>=3&&!denied?slot:-1,set,true)+field('count',String(n),set)+field('首个空槽',s>=3&&!denied?String(slot):'尚未查找',s===3))+
+ sub('position_rc · 位置引用表',kv([[`g${target}/slot${slot}`,result?'1':'无条目',result]]))+field('返回的 Position',result?'0x'+pos.toString(16).toUpperCase().padStart(16,'0'):denied?'NoSpace':'尚未返回',result));
+ const reserved=slow?s>=2&&!denied:true;
+ const disk=zone('本地磁盘 · 64KiB/03',`<div class="file-ruler"><span>…</span><span>group ${target-1}</span><strong class="${reserved?'region-reserved':'region-hole'}">group ${target}<small>${reserved?'已预留 16MiB':'尚无物理预留'}</small></strong><span>group ${target+1}</span><span>…</span></div>`+
+ sub(`group ${target} 内的数据字节`,bitgrid(base,s>=3&&!denied?slot:-1)+field('本次分配写入的数据字节','0 B')+field('槽位起点',`${offset.toLocaleString('en-US')} B`))+
+ sub('RocksDB · 持久位图',field(`g${target} 持久位图占用`,slow?'尚无本组已提交位置':base+' / 256')+field('主索引 / writing 日志','本分配步骤不修改')));
+ const operations=[['size=64KiB，进入第 0 档分配器','此时尚未查找 group。'],['检查 active_levels，优先选择最满的可用 group',slow||pool?'所有 active 档为空，转向空 group 池。':`level 3 ${base===255?'命中 g7':'为空，level 2 命中 g7'}。`],['取得 group',denied?'禁止新分配且空池为空，返回 NoSpace。':slow?'fallocate 为 group 8 预留 16MiB；没有 pwrite。':pool?'从 allocated_groups 取出 g20；文件已经预留，不需 IO。':'复用现有 active group；磁盘没有 IO。'],['沿 u64[0] → u64[3] 找第一个 0',`本例选中槽 ${slot}，尚未置位。`],['将所选 bit 从 0 置为 1',`count：${base} → ${base+1}；这只是内存预留，不是写数据。`],['更新集合归属',base===255?'g7 从 active 移除，进入 full_groups。':base===191?'g7 从 level 2 移到 level 3。':'g'+target+' 归入 level 0。'],['构造 Position 并登记位置引用','position_rc 新增一条计数 1；返回 Chunk。']];
+ return {html:`<div class="machine-columns">${mem}${disk}</div>`,operation:denied?['NoSpace · 没有可用空间','内存位图、磁盘预留、RocksDB 都没有变化。']:operations[s],boundary:'左边是内存位图，右边是磁盘数据。格子占用不是数据写入：只有新 group 慢路径会 fallocate；数据 pwrite 与持久元数据提交发生在后续。逐步拆开的中间状态位于同一 Mutex 临界区内。',metrics:{count:n,slot,level:reclass?String(levelAfter):String(levelBefore),rc:result?1:0,diskBytes:0,fallocate:slow&&reserved}};
+}
+function write(mode,s){
+ const cow=mode==='cow', create=mode==='create', remove=mode==='remove', trunc=mode==='truncate', app=mode==='append';
+ const A=create?Array(8).fill('∅'):['A','B','C','D','∅','∅','∅','∅'];let B=['∅','∅','∅','∅','∅','∅','∅','∅'];
+ const io=s>=2,log=s>=3&&s<4,commit=s>=4,release=s>=5;
+ if(cow&&io)B=['A','X','Y','D','∅','∅','∅','∅'];
+ if(create&&io)B=['N','E','W','!','∅','∅','∅','∅'];
+ if(app&&io){A[4]='E';A[5]='F';}
+ const target=cow||create?'B':'A';const oldLen=create?0:4,newLen=trunc?2:app?6:4;
+ const req={cow:'K：覆盖 [4KiB,12KiB)',append:'K：追加 [16KiB,24KiB)',truncate:'K：截短到 8KiB',create:'新建 K：写入 16KiB',remove:'删除 K'}[mode];
+ let index=commit?(remove?'不存在':`${target} · ${newLen*4}KiB`):create?'不存在':'A · 16KiB';
+ const memory=zone('进程内存 · Chunk / buffer / 引用',field('本次请求',req)+
+ `<div class="object-links"><div class="memory-object"><strong>meta_cache[K]</strong><span>${esc(index)}</span></div><div class="reference-arrow">${commit?'新引用 →':'旧引用 →'}</div><div class="memory-object"><strong>Position ${create&&!commit?'—':commit?target:'A'}</strong><span>${commit&&remove?'主索引已删除':`${commit?newLen*4:oldLen*4}KiB 可见长度`}</span></div></div>`+
+ sub(s>=3?'WritingChunk · 新版本对象':'Chunk · 准备中的对象',s>=1?kv([['pos',target,s===1],['len',`${(s<2?(cow||create?0:4):newLen)*4}KiB`,s>=2],['uncommitted',s>=2&&!commit?'true':'false',s===2||commit],['chunk_ver',s>=2?(create?'1':'8'):(create?'0':'7'),s>=2]]):'<div class="empty-object">尚未创建</div>')+
+ sub('合并/读盘用的本地 buffer',cow&&io?bytes(B.slice(0,4),4,[1,2]):trunc&&io?bytes(['A','B'],2):'<div class="empty-object">本例没有需要展示的合并 buffer</div>')+
+ field('旧读者引用',release?'已释放':create?'无旧对象':'仍持有 A',release));
+ const data=zone('本地磁盘 · 同一 cluster 文件的两个槽',
+ `<div class="disk-slot ${release&&cow?'slot-reusable':''}"><h6>槽 A · 原位置 ${release&&cow?'（可复用）':''}</h6>${bytes(A,commit&&remove?0:commit&&trunc?2:commit&&app?6:create?0:4,app&&io?[4,5]:[])}</div>`+
+ `<div class="disk-slot ${s>=1&&(cow||create)?'slot-reserved':''}"><h6>槽 B · ${s>=1&&(cow||create)?'新预留位置':'空闲'}</h6>${bytes(B,io&&(cow||create)?4:0,cow&&io?[1,2]:create&&io?[0,1,2,3]:[])}</div>`+
+ field('数据 IO',s===2?(remove?'无数据 IO':trunc?'pread A 的保留前缀；无 pwrite':cow?'pread A → 合并 → pwrite B':app?'pwrite A[16KiB…24KiB)':'pwrite B'):'本阶段不新增数据 IO',s===2));
+ const db=zone('持久化元数据 · RocksDB',kv([['主索引 K',index,commit],['writing[K]',log?`${target} · uncommitted`:'不存在',s===3||s===4],['反向索引',commit?(remove?'无':`${target} → K`):create?'无':'A → K',commit],['持久位图',commit?(remove?'A 已释放':`${target} 已占用`):create?'A/B 都未占用':'A 占用；B 未占用',commit]])+`<div class="commit-switch ${commit?'switch-published':''}"><span>${commit?'●':'○'}</span><strong>${commit?'WriteBatch 已切换主索引并清日志':'主索引尚未切换'}</strong></div>`);
+ const operations=[['更新前：K 指向旧位置 A','每个数据格代表 4KiB；字母是内容标识。'],['为新版本准备位置',cow||create?'分配新槽 B；磁盘尚未写入新字节。':'复用位置 A，准备新的元数据对象。'],['执行数据 IO',cow?'把 A 的旧字节读入本地 buffer，覆盖中间两格，再写入 B；A 不变。':app?'E/F 写到旧逻辑末尾之后；A/B/C/D 保持不变。':trunc?'读取 A/B 计算前缀校验和；C/D 的磁盘字节不擦除。':remove?'删除不写数据，等待 commit 移除索引。':'首次将 N/E/W/! 写入 B。'],['持久化 writing 日志','磁盘已有新数据（若该分支有写）；普通 get 仍由旧主索引决定。'],['commit · 原子切换 RocksDB',remove?'清除主索引、反向索引、位图与日志。':'发布新 pos/len，更新索引与位图，删除 writing 日志。'],['旧对象引用释放','仅在相应位置引用归零时，旧槽才可复用；磁盘字节不会因释放引用立刻消失。']];
+ return {html:`<div class="machine-columns">${memory}${data}</div>${arrow('数据写入和日志持久化完成后，才提交元数据',s===4)}${db}`,operation:operations[s],boundary:'每格为 4KiB，只展示 64KiB 槽的前 32KiB。字母为示意字节内容，框线为物理槽边界。截短只缩小可见长度；删除和释放只回收引用/元数据，不会立即擦除字节。示例不模拟硬件掉电原子性。',metrics:{main:index,log:log?target:null,A:A.slice(0,6).join(''),B:B.slice(0,4).join(''),committed:commit}};
+}
+function read(mode,s){
+ const local=s>=2,remote=s>=3,done=s>=4;
+ const html=zone('Storage 主机 · 先读盘，再由网卡跨主机传输',
+ `<div class="read-devices"><div class="read-device"><h6>本地磁盘 · slot A</h6>${bytes(['A','B','C','D'])}</div>${arrow('本机 AIO / 磁盘 DMA',s===2)}<div class="read-device"><h6>Storage localbuf · 已注册内存</h6>${bytes(local?['A','B','C','D']:['∅','∅','∅','∅'])}</div>${arrow('网卡 RDMA Write',s===3)}</div>`)+
+ zone('客户端主机 · 应用与 FUSE 共享的 Iov',`<div class="remote-memory">${bytes(remote?['A','B','C','D']:['∅','∅','∅','∅'])}</div>`+field('CQE',done?'完成，应用可以收割':'尚未完成',done))+
+ zone('控制对象 · 引用保持到读完成',kv([['ChunkArc',s===0?'从 get 取得':done?'本次读取释放':'保持引用'],['fd / offset',s>=1?'本机 cluster fd + Position 偏移':'尚未提交 IO'],['RocksDB / 数据文件','本路径不修改',false]]));
+ return {html,operation:[['取得 ChunkArc','缓存命中或从 RocksDB 装载，引用保护 slot A。'],['提交本机 AIO','fd/offset 和 Storage 的 localbuf 交给 libaio 或 io_uring。'],['读盘完成','数据只到 Storage 本机内存，客户端仍未收到。'],['RDMA Write 完成','网卡把 localbuf 的字节传到远端 Iov。'],['RPC / 完成状态推进','客户端推进 CQE，应用收割。']][s],boundary:'两个主机是两个地址空间。本机 pread/AIO 的目标是 localbuf，不是远端 Iov；RDMA Write 是独立的一次跨主机传输。',metrics:{local,remote,done}};
+}
+function compact(mode,s){
+ const copied=s>=2, success=s>=3&&mode!=='raced',released=s>=4&&mode!=='held'&&mode!=='raced',pool=s>=4&&released,hole=s>=6&&pool,frozen=s>=1&&s<5&&!released;
+ const group7=['a','∅','b','∅','∅','c','∅','∅'];const others=s>=4&&mode!=='raced';const group3=copied?['a',others?'b':'∅',others?'c':'∅','x','∅','∅','∅','∅']:['∅','∅','∅','x','∅','∅','∅','∅'];
+ const memory=zone('进程内存 · group 状态与引用',`<div class="set-row"><strong>active_groups</strong>${pill('g3 · 可接收迁入')}${!frozen&&!pool&&!hole?pill('g7 · 稀疏组'):''}</div><div class="set-row"><strong>frozen_groups</strong>${frozen?pill('g7 · 禁止分配新槽','token-selected'):'∅'}</div><div class="set-row"><strong>allocated_groups</strong>${pool&&!hole?pill('g7 · 全空待复用','token-selected'):'∅'}</div>`+field('旧 group 7 的位置引用',released?'0':mode==='held'&&s>=4?'读者仍持有旧位置':'3 个存活位置',released)+field('缓存 K 的当前对象',mode==='raced'&&s>=3?'并发写入的新对象 C':success?'迁入 group 3 的新对象 B':'group 7 的旧对象 A',s===3));
+ const disk=zone('本地磁盘 · 同一大小档位',`<div class="group-slab ${hole?'region-hole':''}"><h6>group 7 · ${hole?'PUNCH_HOLE 后为空洞':'预留空间仍在'}</h6>${slots(hole?Array(8).fill('∅'):group7)}<span>${hole?'物理块已归还文件系统':released?'数据字节还在，但已无存活引用':'零散位置仍保存数据'}</span></div>`+arrow('先迁移 a：pread → 本机 buffer → pwrite',s===2)+`<div class="group-slab"><h6>group 3 · 接收存活数据</h6>${slots(group3,others?[0,1,2]:copied?[0]:[])}</div>`);
+ const db=zone('RocksDB · 位置切换',kv([['a / b / c 主索引',success?(others?'a/b/c → group 3':'a → group 3；b/c → group 7'):mode==='raced'&&s>=3?'被并发版本替换；本次放弃':'指向 group 7',success],['持久位置位图',success?'旧槽释放，新槽占用':'尚未切换',success],['group 7 key',hole?'后台删除':'仍存在',hole]])+field('PUNCH_HOLE',hole?'已调用':'尚未调用',hole));
+ const ops=[['稀疏 group 7：8 个示意位置中只有 a/b/c 存活','方格表示 chunk 槽位，未占用格仍属于已预留空间。'],['冻结 group 7','将它从 active 移入 frozen；读者引用仍然有效。'],['先复制 chunk a 到 group 3','旧字节留在 group 7，新副本落到 group 3；a 的主索引还没切换，b/c 尚未搬迁。'],['检查 Arc 并原子切换',mode==='raced'?'缓存已被并发写替换，Arc::ptr_eq 失败，本次不发布副本。':'a 仍是旧对象，单个 WriteBatch 发布 a 的新 Position；本次调用仍持有旧 Arc。'],['释放引用，并对 b/c 重复迁移',mode==='held'?'b/c 也各自搬迁提交；a 的旧读者引用未释放，group 7 仍不能全空。':mode==='raced'?'a 被并发版本抢先替换，本次副本未发布；此分支不继续演示 b/c。':'a 的调用结束释放旧 Arc；b/c 分别重复复制、单独提交和释放，group 7 全空后回池。'],['完成 compact',pool?'空 group 7 回到 allocated_groups；物理块仍未释放。':'还有存活位置，finish 将 group 7 解冻回 active。'],['后台池上限检查',hole?'假设空组池超过 max_remain：先删除 group key，再 PUNCH_HOLE。':'该分支没有全空 group，不能对 group 7 打洞。']];
+ return {html:`<div class="machine-columns">${memory}${disk}</div>${db}`,operation:ops[s],boundary:'仅展示 8 个代表性槽位，实际每组 256 槽。每个 chunk 分别复制、各自提交 WriteBatch；图中先跟踪 a，再对 b/c 重复。迁移、引用归零、回池和打洞是不同事件；后台超池上限是本例最后一步的额外前提。',metrics:{frozen,pool,hole,success,held:mode==='held'&&s>=4}};
+}
+function recover(mode,s){
+ const dead=s===1||s===5,occupied=s===2||s===3,holder=s===3||s===4;
+ const old=mode==='new'?'不存在':'A（旧版本）';
+ const memory=zone('进程内存 · 重启会清空这一侧',dead?`<div class="dead-process"><strong>进程不存在</strong><span>缓存、分配器和 writing_list 全部丢失</span></div>`:
+ sub('writing_list',kv([['K',holder?'B · abort=true':s===0?'B · abort=false':'尚未重建',holder]]))+sub('位置 B 的内存引用',field('引用',holder?'由恢复 holder 保持':'尚未从磁盘状态加载',holder))+sub('分配器视图',field('B 槽',occupied?'加载时按临时占位保留':holder?'内存引用继续保护':'等待恢复',occupied)));
+ const disk=zone('磁盘数据文件 · 不随进程死亡而消失',`<div class="disk-slot"><h6>旧位置 A</h6>${bytes(mode==='new'?['∅','∅','∅','∅']:['A','B','C','D'])}</div><div class="disk-slot slot-reserved"><h6>未提交位置 B</h6>${bytes(['A','X','Y','D'],4,[1,2])}</div>`);
+ const db=zone('RocksDB · 重启前后持久状态',kv([['主索引 K',old,false],['writing[K]','B · uncommitted=true · 仍保留',false],['B 的持久位图',occupied?'临时置 1':'未占用',occupied],['B → K 反向索引',occupied?'临时存在':'不存在',occupied]])+`<div class="restart-cycle"><span>日志 B</span><b>→</b><span>临时占位</span><b>→</b><span>加载 holder</span><b>→</b><span>撤销占位</span><b>↺</b></div>`);
+ const ops=[['日志已经持久化，但尚未 commit','数据 B 与 writing 日志存在；普通 get 仍查旧主索引。'],['进程崩溃','左侧内存全部消失；右侧数据文件和日志仍在。'],['open：临时占用 B 的持久位置','先补 B 反向索引和持久位图，防止 Allocator 加载时漏掉它。'],['加载 Allocator，并建立 abort holder','内存恢复 B 的引用；允许后续同 chunk 更新替换。'],['vacate：撤销临时占位','只回撤 B 的临时持久位图与反向索引；writing 日志不删除，内存 holder 继续保护 B。'],['恢复后再次崩溃','内存再次清空；writing 日志仍存在，下次 open 可以重复恢复。']];
+ return {html:`<div class="machine-columns">${memory}${disk}</div>${db}`,operation:ops[s],boundary:'本例在 writing 日志成功持久化后崩溃。恢复不会把 B 自动发布为已提交版本；普通 get 的主索引始终保持旧版本或不存在。',metrics:{dead,occupied,holder,main:old,log:true}};
+}
+const engines={alloc,write,read,compact,recover};
+for(const root of document.querySelectorAll('[data-execution]')){
+ const kind=root.dataset.execution;let mode=root.dataset.mode;let step=Number(root.dataset.initialStep);const select=root.querySelector('.execution-mode');
+ for(const [value,label] of modes[kind]){const o=document.createElement('option');o.value=value;o.textContent=label;select.appendChild(o);}select.value=mode;
+ const nav=root.querySelector('.execution-timeline');
+ const buttons=labels[kind].map((label,i)=>{const b=document.createElement('button');b.type='button';b.textContent=`${i}. ${label}`;b.addEventListener('click',()=>{step=i;render();});nav.appendChild(b);return b;});
+ function render(){
+  const data=engines[kind](mode,step);root.querySelector('.execution-canvas').innerHTML=data.html;
+  root.querySelector('.execution-operation').innerHTML=`<strong>${esc(data.operation[0])}</strong><span>${esc(data.operation[1])}</span>`;
+  root.querySelector('.execution-boundary').textContent=data.boundary;
+  root.querySelector('.execution-progress').textContent=`${step+1} / ${labels[kind].length}`;
+  root.querySelector('.execution-prev').disabled=step===0;root.querySelector('.execution-next').disabled=step===labels[kind].length-1;
+  buttons.forEach((b,i)=>{if(i===step)b.setAttribute('aria-current','step');else b.removeAttribute('aria-current');});
+  root.dataset.step=String(step);root.dataset.model=JSON.stringify(data.metrics);root.dataset.mode=mode;
+ }
+ select.addEventListener('change',()=>{mode=select.value;step=0;render();});
+ root.querySelector('.execution-prev').addEventListener('click',()=>{step=Math.max(0,step-1);render();});
+ root.querySelector('.execution-next').addEventListener('click',()=>{step=Math.min(labels[kind].length-1,step+1);render();});
+ root.querySelector('.execution-reset').addEventListener('click',()=>{step=0;render();});render();
+}
+})();
+
+</script>
+</body>
+</html>

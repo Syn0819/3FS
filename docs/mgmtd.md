@@ -5,24 +5,24 @@
 - [1. 模块定位与职责](#1-模块定位与职责)
 - [2. 整体架构](#2-整体架构)
   - [2.1 分层结构](#21-分层结构)
-  - [2.2 MgmtdState - 核心状态容器](#22-mgmtdstate---核心状态容器)
-  - [2.3 Lease - 分布式选主令牌](#23-lease---分布式选主令牌)
+  - [2.2 MgmtdState - 核心状态容器](#22-mgmtdstate--核心状态容器)
+  - [2.3 Lease - 分布式选主令牌](#23-lease--分布式选主令牌)
   - [2.4 RPC 操作列表](#24-rpc-操作列表)
 - [3. 核心数据结构](#3-核心数据结构)
-  - [3.1 WithTimestamp - 通用时间戳包装器](#31-withtimestamp---通用时间戳包装器)
-  - [3.2 NodeInfoWrapper - 节点信息包装器](#32-nodeinfowrapper---节点信息包装器)
-  - [3.3 TargetInfo - Target 运行时信息](#33-targetinfo---target-运行时信息)
-  - [3.4 LeaseInfo - Lease 选主状态](#34-leaseinfo---lease-选主状态)
-  - [3.5 MgmtdData - 核心数据聚合](#35-mgmtddata---核心数据聚合)
-  - [3.6 RoutingInfo - 内存路由信息](#36-routinginfo---内存路由信息)
-  - [3.7 flat::MgmtdLeaseInfo - FDB 中的 Lease 记录](#37-flatmgmtdleaseinfo---fdb-中的-lease-记录)
-  - [3.8 flat::NodeInfo vs flat::PersistentNodeInfo](#38-flatnodeinfo-vs-flatpersistentnodeinfo---节点信息的两个版本)
-  - [3.9 flat::ChainInfo & flat::ChainTable - 链与链表](#39-flatchaininfo--flatchaintable---链与链表)
-  - [3.10 flat::ChainTargetInfo & flat::TargetInfo](#310-flatchaintargetinfo--flattargetinfo---target-的两种视角)
-  - [3.11 flat::HeartbeatInfo - 心跳信息的变体设计](#311-flatheartbeatinfo---心跳信息的变体设计)
-  - [3.12 flat::LocalTargetInfo - Storage 心跳上报的 Target 状态](#312-flatlocaltargetinfo---storage-心跳上报的-target-状态)
-  - [3.13 CoroSynchronized - 协程安全的读写锁包装器](#313-corosynchronized---协程安全的读写锁包装器)
-  - [3.14 强类型 ID - 防止混淆的编译期保障](#314-强类型-id---防止混淆的编译期保障)
+  - [3.1 WithTimestamp - 通用时间戳包装器](#31-withtimestamp--通用时间戳包装器)
+  - [3.2 NodeInfoWrapper - 节点信息包装器](#32-nodeinfowrapper--节点信息包装器)
+  - [3.3 TargetInfo - Target 运行时信息](#33-targetinfo--target-运行时信息)
+  - [3.4 LeaseInfo - Lease 选主状态](#34-leaseinfo--lease-选主状态)
+  - [3.5 MgmtdData - 核心数据聚合](#35-mgmtddata--核心数据聚合)
+  - [3.6 RoutingInfo - 内存路由信息](#36-routinginfo--内存路由信息)
+  - [3.7 flat::MgmtdLeaseInfo - FDB 中的 Lease 记录](#37-flatmgmtdleaseinfo--fdb-中的-lease-记录)
+  - [3.8 flat::NodeInfo vs flat::PersistentNodeInfo](#38-flatnodeinfo-vs-flatpersistentnodeinfo--节点信息的两个版本)
+  - [3.9 flat::ChainInfo & flat::ChainTable - 链与链表](#39-flatchaininfo--flatchaintable--链与链表)
+  - [3.10 flat::ChainTargetInfo & flat::TargetInfo](#310-flatchaintargetinfo--flattargetinfo--target-的两种视角)
+  - [3.11 flat::HeartbeatInfo - 心跳信息的变体设计](#311-flatheartbeatinfo--心跳信息的变体设计)
+  - [3.12 flat::LocalTargetInfo - Storage 心跳上报的 Target 状态](#312-flatlocaltargetinfo--storage-心跳上报的-target-状态)
+  - [3.13 CoroSynchronized - 协程安全的读写锁包装器](#313-corosynchronized--协程安全的读写锁包装器)
+  - [3.14 强类型 ID - 防止混淆的编译期保障](#314-强类型-id--防止混淆的编译期保障)
 - [4. Lease 选主机制](#4-lease-选主机制)
   - [4.1 流程图解](#41-流程图解)
   - [4.2 核心机制详解](#42-核心机制详解)
@@ -37,20 +37,20 @@
   - [6.1 核心概念](#61-核心概念)
   - [6.2 Chain Table 创建/更新](#62-chain-table-创建更新)
   - [6.3 Chain 更新（UpdateChain）](#63-chain-更新updatechain)
-  - [6.4 MgmtdChainsUpdater - 自动 Chain 状态更新](#64-mgmtdchainsupdater---自动-chain-状态更新)
-  - [6.5 NewBornChains - 新建 Chain 的 Bootstrap](#65-newbornchains---新建-chain-的-bootstrap)
+  - [6.4 MgmtdChainsUpdater - 自动 Chain 状态更新](#64-mgmtdchainsupdater--自动-chain-状态更新)
+  - [6.5 NewBornChains - 新建 Chain 的 Bootstrap](#65-newbornchains--新建-chain-的-bootstrap)
   - [6.6 配置项](#66-配置项)
 - [7. RoutingInfo 分发](#7-routinginfo-分发)
-  - [7.0 RoutingInfo 是什么--集群的"活地图"](#70-routinginfo-是什么--集群的活地图)
+  - [7.0 RoutingInfo 是什么--集群的"活地图"](#70-routinginfo-是什么集群的活地图)
   - [7.1 数据结构](#71-数据结构)
   - [7.2 版本递增机制](#72-版本递增机制)
   - [7.3 客户端获取路由信息（GetRoutingInfo）](#73-客户端获取路由信息getroutinginfo)
 - [8. Target 状态管理](#8-target-状态管理)
   - [8.1 Target 状态模型](#81-target-状态模型)
-  - [8.1.1 SYNCING - 新 Target 加入 Chain 的数据同步](#811-syncing---新-target-加入-chain-的数据同步)
+  - [8.1.1 SYNCING - 新 Target 加入 Chain 的数据同步](#811-syncing--新-target-加入-chain-的数据同步)
   - [8.2 Target 状态变更来源](#82-target-状态变更来源)
   - [8.3 Target 信息的持久化](#83-target-信息的持久化)
-  - [8.4 OrphanTargets - 孤立 Target](#84-orphantargets---孤立-target)
+  - [8.4 OrphanTargets - 孤立 Target](#84-orphantargets--孤立-target)
 - [9. 配置分发](#9-配置分发)
   - [9.1 配置存储结构](#91-配置存储结构)
   - [9.2 配置分发流程](#92-配置分发流程)
@@ -360,6 +360,46 @@ FDB 中存储的 lease 记录:
 - 如果 primary 宕机或网络隔离，无法续租，60s 后 lease 过期，其他 mgmtd 可以抢到 lease 成为新 primary
 - 非 primary 的 mgmtd 收到写请求时返回 `kNotPrimary` 错误，客户端据此切换到真正的 primary
 
+#### 获取流程：extendLease——续租和抢主是同一个函数
+
+**没有显式的"竞选"阶段**：每个 mgmtd（不分主备）都跑同一个周期任务——每 `extend_lease_interval`（默认 10s，MgmtdConfig.h:11）在 FDB 读写事务里执行一次 `extendLease`（MgmtdStore.cc:154-189）。续租、抢占、首次建租全走这一个函数，靠 lease 记录的现状分流：
+
+```
+extendLease: 事务里先读出存储的 lease, 按现状走 6 个分支之一
+
+ ① 无 lease 记录 (集群首次部署)
+      → 写入 {自己, now, now+60s}                    ← 建租成功
+ ② 自己的 releaseVersion < 存储的
+      → 不动, 返回存储的 lease                        ← 防旧版本二进制回滚抢主
+        (extend_lease_check_release_version 默认开, MgmtdConfig.h:34)
+ ③ leaseEnd >= now + 60s (刚被别人续足)
+      → 不动                                         ← 说明有活跃 primary
+ ④ leaseEnd < now (已过期)
+      → 写入 {自己, now, now+60s}                    ← 抢到!
+ ⑤ 未过期 && primary 是自己
+      → 继承原 leaseStart, 只更新 leaseEnd            ← 正常续租
+ ⑥ 未过期 && primary 是别人
+      → 不动                                         ← 尊重在位者
+```
+
+两个 standby 同时发现 lease 过期、同时写新 lease 怎么办？FDB 事务串行化裁决：一个提交成功，另一个冲突重试后读到新 lease，落入分支⑥。**"选举"被下沉成了 FDB 的乐观并发控制**，mgmtd 层没有投票、没有 quorum。
+
+事务提交后，回到 LeaseExtender 侧决定是否重建内存（MgmtdLeaseExtender.cc:194-258）：
+
+```
+拿到全局写锁 (writerMu_) → 新旧 lease 对比:
+  没变 (同 primary + 同 leaseStart)
+    → 什么都不做 ("lease not changed", :241-242)
+  变了 (新 primary / 首次 / leaseStart 变)
+    → leaseInfo.lease = 新 lease (:238)
+    → 自己是新 primary? → onNewLease 全量加载 + reset + 清 session (:252-254)
+    → 自己成了 standby? → 内存保持旧数据, 后续请求走 kNotPrimary
+```
+
+前置细节：extend 事务里还会先查自己是否被管理员打了 `Disabled` 标签（LeaseExtender.cc:198-200）——被禁用的节点返回空，主动释放已持有的 lease（:222-226）。
+
+注意 lease 判断全部依赖各节点的 UTC 时钟（`leaseEnd < now` 等比较）——集群需要 NTP 大致同步；分支③的"续足"判断（`>= now + leaseLength`）就是给小幅时钟偏差留的余量。
+
 #### Lease 在系统上下游中的作用
 
 ```
@@ -451,6 +491,144 @@ bool bootstrapping(const MgmtdConfig &config) const {
 
 mgmtd 的数据结构分两层：**内存运行时结构**（`src/mgmtd/service/`）和 **FlatBuffers 传输/持久化结构**（`src/fbs/mgmtd/`）。前者持有运行时附加信息（时间戳、缓存、锁），后者负责序列化、RPC 传输和 FDB 持久化。
 
+两层的组装关系全景（后续小节逐个展开）：
+
+```mermaid
+classDiagram
+    direction TB
+
+    class MgmtdData {
+        +SteadyTime leaseStartTs
+        +RoutingInfo routingInfo
+        +ConfigMap configMap
+        +LeaseInfo lease
+        +routingInfoCache 序列化缓存
+    }
+    class RoutingInfo {
+        +routingInfoVersion 版本号
+        +nodeMap 持久化
+        +chainTables 持久化
+        +chains 持久化
+        +targets 派生
+        +orphanTargets 临时
+        +newBornChains 临时
+    }
+    class LeaseInfo {
+        +optional lease
+        +bool bootstrapping
+    }
+    class WithTimestamp~T~ {
+        +T base_ 实际数据
+        +SteadyTime ts_ 最后更新
+    }
+    class NodeInfoWrapper {
+        +version_ 心跳版本号
+        +statusChanges_ 状态历史
+    }
+    class TargetInfo {
+        +persistedNodeId 已持久化位置
+        +importantInfoChangedTime
+    }
+    class ClientSession {
+        +最后续期时间
+    }
+
+    class flat_MgmtdLeaseInfo {
+        <<serde>>
+        PersistentNodeInfo primary
+        leaseStart leaseEnd
+        ReleaseVersion releaseVersion
+    }
+    class flat_NodeInfo {
+        <<serde>>
+        app status lastHeartbeatTs
+        tags configVersion
+    }
+    class flat_PersistentNodeInfo {
+        <<serde>>
+        nodeId serviceGroups
+        tags hostname
+    }
+    class flat_ChainTable {
+        <<serde>>
+        chainTableVersion
+        vector~ChainId~ chains
+    }
+    class flat_ChainInfo {
+        <<serde>>
+        chainVersion
+        vector targets
+        preferredTargetOrder
+    }
+    class flat_ChainTargetInfo {
+        <<serde>>
+        publicState
+    }
+    class flat_TargetInfo {
+        <<serde>>
+        publicState localState
+        chainId nodeId diskIndex
+        usedSize
+    }
+    class flat_HeartbeatInfo {
+        <<serde>>
+        variant 负载
+        hbVersion
+    }
+    class flat_LocalTargetInfo {
+        <<serde>>
+        localState usedSize
+        diskIndex chainVersion
+    }
+
+    MgmtdData *-- RoutingInfo : onNewLease 整体替换
+    MgmtdData *-- LeaseInfo
+    LeaseInfo o-- flat_MgmtdLeaseInfo : optional
+    RoutingInfo *-- NodeInfoWrapper : NodeId 键 持久化
+    RoutingInfo *-- flat_ChainTable : ChainTableId 键 持久化
+    RoutingInfo *-- flat_ChainInfo : ChainId 键 持久化
+    RoutingInfo *-- TargetInfo : TargetId 键 派生
+    RoutingInfo ..> flat_TargetInfo : orphanTargets 临时
+    NodeInfoWrapper --|> WithTimestamp
+    TargetInfo --|> WithTimestamp
+    ClientSession --|> WithTimestamp
+    NodeInfoWrapper *-- flat_NodeInfo : base_
+    TargetInfo *-- flat_TargetInfo : base_
+    flat_MgmtdLeaseInfo *-- flat_PersistentNodeInfo : primary
+    flat_ChainInfo *-- flat_ChainTargetInfo : targets 列表
+    flat_NodeInfo ..> flat_PersistentNodeInfo : toPersistentNode 变化才写FDB
+    flat_HeartbeatInfo ..> flat_LocalTargetInfo : Storage 心跳负载
+
+    style MgmtdData fill:#BBDEFB
+    style RoutingInfo fill:#BBDEFB
+    style LeaseInfo fill:#BBDEFB
+    style WithTimestamp fill:#FFF9C4
+    style NodeInfoWrapper fill:#C8E6C9
+    style TargetInfo fill:#C8E6C9
+    style ClientSession fill:#C8E6C9
+    style flat_MgmtdLeaseInfo fill:#FFE0B2
+    style flat_NodeInfo fill:#FFE0B2
+    style flat_PersistentNodeInfo fill:#FFE0B2
+    style flat_ChainTable fill:#FFE0B2
+    style flat_ChainInfo fill:#FFE0B2
+    style flat_ChainTargetInfo fill:#FFE0B2
+    style flat_TargetInfo fill:#FFE0B2
+    style flat_HeartbeatInfo fill:#FFE0B2
+    style flat_LocalTargetInfo fill:#FFE0B2
+```
+
+| 颜色 | 层 | 说明 |
+|---|---|---|
+| 蓝 | 内存聚合根（service/） | `MgmtdData` 持有全部状态，lease 切换时整体 reset |
+| 黄 | 模板基类 | `WithTimestamp<T>` 给包装器补上内存态时间戳 |
+| 绿 | 内存包装器 | 在 flat 结构上叠加运行时字段（版本号/持久化影子/历史环） |
+| 橙 | 序列化结构（fbs/mgmtd/） | 只含可序列化字段，用于 RPC 传输与 FDB 存储 |
+
+两条贯穿性的组装规则：
+
+- **组合实线**：内存结构通过 `*--`/`o--` 持有 flat 结构（`base_`），即"运行时数据 = flat 数据 + 内存附加字段"的包装模式
+- **依赖虚线**：`..>` 表示非持有的转换/临时关系——`toPersistentNode` 抽取精简版写 FDB（3.8）、心跳负载携带 `LocalTargetInfo`（3.11/3.12）、孤儿 Target 临时引用（3.6）
+
 ### 3.1 WithTimestamp — 通用时间戳包装器
 
 **设计背景**：心跳检测需要判断"上次更新是什么时候"。几乎每个运行时数据结构都需要带时间戳，但 FDB 中的持久化结构不需要（时间戳只在内存中有意义）。
@@ -489,10 +667,10 @@ class NodeInfoWrapper : public WithTimestamp<flat::NodeInfo> {
 **两个优化设计**：
 
 
-| 优化点                                | 设计原理                                                                                                  |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `version_` 心跳版本号                   | 每次心跳递增，服务端记录最新版本号。收到旧版本号的心跳直接拒绝（返回 `kHeartbeatVersionStale`），客户端需用返回的最新版本号 +1 重发。比"比较时间戳"更可靠，不受时钟偏差影响 |
-| `SimpleRingBuffer<statusChanges_>` | 固定容量（100 条）的环形缓冲区记录状态变更历史。满时自动淘汰最旧记录。O(1) 插入，O(n) 遍历，比 `vector` 避免了内存重分配，比 `deque` 缓存更友好              |
+| 优化点                             | 设计原理                                                     |
+| ---------------------------------- | ------------------------------------------------------------ |
+| `version_` 心跳版本号              | 每次心跳递增，服务端记录最新版本号。收到旧版本号的心跳直接拒绝（返回 `kHeartbeatVersionStale`），客户端需用返回的最新版本号 +1 重发。比"比较时间戳"更可靠，不受时钟偏差影响 |
+| `SimpleRingBuffer<statusChanges_>` | 固定容量（100 条）的环形缓冲区记录状态变更历史。满时自动淘汰最旧记录。O(1) 插入，O(n) 遍历，比 `vector` 避免了内存重分配，比 `deque` 缓存更友好 |
 
 
 
@@ -1882,5 +2060,4 @@ flowchart LR
 | **持久化**                                                  |                                                                     |
 | `src/mgmtd/store/MgmtdStore.h`                           | FDB 操作接口定义                                                          |
 | `src/mgmtd/store/MgmtdStore.cc`                          | FDB 操作实现：key 编码、CRUD 操作                                             |
-
 

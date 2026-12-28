@@ -107,7 +107,7 @@ sequenceDiagram
 
 - **阶段 2（create）只动 Meta KV，不碰 Storage**。Meta 把名字、Inode、Layout、FileSession 在一个 FDB 事务里写完。
 - **阶段 3（write）完全不经过 Meta**。客户端拿 create 返回的 Layout，自己算"这段字节落到哪个 chain"，直接发到 Storage。这是 3FS 的核心设计——**数据面绕开 Meta**，否则 Meta 会成为吞吐瓶颈。
-- **阶段 4（sync/close）回 Meta 更新长度并清 session**。为什么必须回 Meta？因为客户端写完之后，Storage 的 chunk 已经存在，但 Meta 还不知道文件实际长度是多少。客户端把长度作为 `lengthHint` 传给 sync；Meta 用 [VersionedLength](#82-sync-与-close长度合并) 机制合并多个 writer 的 hint。
+- **阶段 4（sync/close）回 Meta 更新长度并清 session**。为什么必须回 Meta？因为客户端写完之后，Storage 的 chunk 已经存在，但 Meta 还不知道文件实际长度是多少。客户端把长度作为 `lengthHint` 传给 sync；Meta 用 [VersionedLength](#84-sync-与-close批处理中的长度合并) 机制合并多个 writer 的 hint。
 
 ### 1.2 读一个文件
 
@@ -125,7 +125,7 @@ sequenceDiagram
 
 读路径比写路径简单很多：open 拿到 Layout 之后，客户端就完全自主地按 Layout 计算 chunk 位置直连 Storage 读取。Meta 不参与数据读取。
 
-注意 open 是**只读打开**，不会创建 FileSession——FileSession 只为写打开存在（见 [12.1](#121-为什么需要-filesession)）。
+注意 open 是**只读打开**，不会创建 FileSession——FileSession 只为写打开存在（见 [12.1](#121-filesession-是什么)）。
 
 ### 1.3 删除一个文件
 
@@ -165,7 +165,7 @@ unlink 时：
       直到 session 被正常 close 删除，或客户端崩溃后被 SessionManager 清理
 ```
 
-这就解释了为什么客户端崩溃也需要被处理：客户端崩溃后它的 FileSession 可能残留在 KV 里。SessionManager（[第 12 章](#12-filesession-与异常客户端清理)）负责在 mgmtd 报告该客户端不活跃后清理这些孤儿 session。
+这就解释了为什么客户端崩溃也需要被处理：客户端崩溃后它的 FileSession 可能残留在 KV 里。SessionManager（[第 12 章](#12-filesession-与-sessionmanager)）负责在 mgmtd 报告该客户端不活跃后清理这些孤儿 session。
 
 ### 1.5 概念地图：所有组件在链路中的位置
 
@@ -252,7 +252,7 @@ return TwoPhaseApplication<meta::server::MetaServer>().run(argc, argv);
 | group 0 | 8000 | `MetaSerde`（业务 RPC） | 默认共享线程池 |
 | group 1 | 9000 | `Core`（管理接口） | 独立线程池 |
 
-`MetaSerdeService` 是薄适配层，通过宏把 RPC 委托给 `MetaOperator`。共暴露 22 个方法（完整列表见 [第 16 章](#16-完整-rpc-语义速查)）；其中 `truncate` RPC 仍在接口中，但 `MetaOperator::truncate()` 直接返回 `kNotImplemented`（`src/meta/service/MetaOperator.cc:314-317`），提示客户端走新的端到端流程（见 [8.11](#811-truncate-的真实端到端流程)）。
+`MetaSerdeService` 是薄适配层，通过宏把 RPC 委托给 `MetaOperator`。共暴露 22 个方法（完整列表见 [第 16 章](#16-rpc-接口参考)）；其中 `truncate` RPC 仍在接口中，但 `MetaOperator::truncate()` 直接返回 `kNotImplemented`（`src/meta/service/MetaOperator.cc:314-317`），提示客户端走新的端到端流程（见 [8.9](#89-truncate跨-meta-和-storage-的组合操作)）。
 
 ### 2.2 beforeStart 的 9 步
 
@@ -350,7 +350,7 @@ flowchart TB
   - `BackgroundRunner::start()`（`src/common/utils/BackgroundRunner.h:21`、`src/common/utils/BackgroundRunner.cc:17`）启动 1 个按间隔循环的协程。
   - `CoroutinesPool` / `PriorityCoroutinePool`（`src/common/utils/CoroutinesPool.h:32`）启动固定数目的常驻消费协程。
 
-默认配置下的直接启动数量：Distributor 1 个、FileHelper 1 个、MetaOperator idempotent 1 个、SessionManager 1+8+32、GcManager 1+16+8（有旧式 index-0 GC 目录时为 1+20+8）。完整任务清单见 [14.1](#141-全部后台协程一览表)。
+默认配置下的直接启动数量：Distributor 1 个、FileHelper 1 个、MetaOperator idempotent 1 个、SessionManager 1+8+32、GcManager 1+16+8（有旧式 index-0 GC 目录时为 1+20+8）。完整任务清单见 [14.2](#142-meta-中的后台任务一览)。
 
 SessionManager 的 close 回调在 MetaOperator 构造完后通过 lambda 注入，避免它直接拥有 MetaOperator。GC 显式持有 FileHelper、SessionManager、UserStore、InodeIdAllocator 和事件追踪日志（`MetaOperator.cc:152-160`）：前三个用于文件回收、会话保护和递归删除身份恢复，InodeIdAllocator 用于把权限不足的子项搬进 `trash/gc-orphans` 孤儿区时创建目录（11.6 节）。
 
@@ -420,7 +420,7 @@ Meta 的持久状态分成四类，每类回答不同的问题：
 | Directory | `lock` | 可选的目录锁持有者 | `src/fbs/meta/Schema.h:279-284` |
 | Symlink | `target` | 符号链接目标路径 | `src/fbs/meta/Schema.h:304-314` |
 
-**关于 Directory 的 `parent/name`**：它和 DirEntry 里的信息冗余，存在的原因是支持反向寻路（getRealPath、目录 rename 时找到原位置）。rename 目录时必须同步更新这个字段（见 [8.4 rename](#84-rename)）。
+**关于 Directory 的 `parent/name`**：它和 DirEntry 里的信息冗余，存在的原因是支持反向寻路（getRealPath、目录 rename 时找到原位置）。rename 目录时必须同步更新这个字段（见 [8.7 rename](#87-rename复杂度最高的操作)）。
 
 #### InodeId
 
@@ -496,8 +496,8 @@ SessionInfo **不含** inode、文件长度、打开 flags、用户权限或时�
 
 - **create 或 open**：请求带 `SessionInfo` 且访问模式非 READ 时写入；纯只读 open 不创建（`src/meta/store/ops/BatchOperation.cc:516-519`、`:602`）。
 - **sync**：请求携带 `SessionInfo` 时也重新写该 `(inodeId, sessionId)` 记录，用当前时间刷新 `timestamp`。
-- **close**：请求携带 session 时删精确的 `(inodeId, sessionId)` key；重复 clear 仍成功（`src/meta/store/ops/Close.cc`，`FileSession::remove`）。
-- **异常路径**：客户端发 prune marker，或 SessionManager 发现所属客户端不活跃后清除；细节见 [第 12 章](#12-filesession-与异常客户端清理)。
+- **close**：请求携带 session 时删精确的 `(inodeId, sessionId)` key；重复 clear 仍成功（`src/meta/store/ops/BatchOperation.cc:229`，`FileSession::remove`）。
+- **异常路径**：客户端发 prune marker，或 SessionManager 发现所属客户端不活跃后清除；细节见 [第 12 章](#12-filesession-与-sessionmanager)。
 
 ### 3.5 GC entry：续办单
 
@@ -505,7 +505,7 @@ GC entry 没有单独前缀；它本质上是挂在 GC 目录下的普通 `DENT`
 
 GC DirEntry **不增加** `nlink`（`src/meta/components/GcManager.cc:201-223`，`addFile/addDirectory` 只创建 DirEntry，不修改 Inode）。它是内部任务记录，不是用户可见硬链接。
 
-GC entry 还可携带 `gcInfo`（删除用户、原始路径），用于 orphan 恢复时建立反向链接（见 [11.7](#117-orphan-目录删不掉的子项)）。
+GC entry 还可携带 `gcInfo`（删除用户、原始路径），用于 orphan 恢复时建立反向链接（见 [11.7](#11-垃圾回收)）。
 
 ### 3.6 KV key 编码与前缀
 
@@ -523,7 +523,7 @@ GC entry 还可携带 `gcInfo`（删除用户、原始路径），用于 orphan 
 **前缀的设计意图：既区分记录类型，也决定可高效执行的访问模式。**
 
 - `INOD` 支持按稳定身份直读（`InodeId.packKey()`）；
-- `DENT + parent` 把一个目录的名字连续放在同一 range——这让 [目录分页](#38-目录分页为什么天然成立) 和 [list](#86-list分页--fuse-readdirplus) 天然高效；
+- `DENT + parent` 把一个目录的名字连续放在同一 range——这让 [目录分页](#38-目录分页为什么天然成立) 和 [list](#88-其他操作要点) 天然高效；
 - `INOS + inode` 让 GC 用一次前缀检查就能判断"还有没有写会话"。
 
 key 负责"这条记录是谁"，value 负责"这条记录的内容"。两者有时会重复保存少量身份字段：例如 `FileSession` 在 value 中再存 inode/session，反序列化时校验 key 和 value 一致；`Inode` 的 id、`DirEntry` 的 parent/name 则主要只在 key 中。
@@ -853,7 +853,7 @@ trace_->remove_filename();   // 先删掉刚追加的 symlink 自己的名字
 
 **模式一：`absolute=false`，直接用 trace。** 传 trace 解析请求路径，跟随完所有 symlink 后 `simplifyPath(trace)` 化简掉 `.`/`..` 返回（`GetRealPath.cc:61-65`；化简逻辑在 `GetRealPath.cc:16-43`，一个标准的栈式消解）。返回的是"**这次解析实际走过的路径**"。
 
-**模式二：`absolute=true` 或按 InodeId 查询，从目标向上回溯。** 拿到最终 DirEntry 后，利用目录 Inode 缓存的 `(parent, name)` 反向字段（[4.8](#48-两类目录反查)）逐级向上爬到 tree root，把名字拼起来（`GetRealPath.cc:82-93`）。返回的是命名空间里的**规范绝对路径**，和请求路径里用了哪个 symlink 进来无关。
+**模式二：`absolute=true` 或按 InodeId 查询，从目标向上回溯。** 拿到最终 DirEntry 后，利用目录 Inode 缓存的 `(parent, name)` 反向字段（[4.8](#4-路径解析字符串怎么变成对象引用)）逐级向上爬到 tree root，把名字拼起来（`GetRealPath.cc:82-93`）。返回的是命名空间里的**规范绝对路径**，和请求路径里用了哪个 symlink 进来无关。
 
 | | absolute=false | 带 path + absolute=true | 按 InodeId 查询 |
 | --- | --- | --- | --- |
@@ -896,7 +896,7 @@ struct Directory {
 };
 ```
 
-注意这两个字段和 Dentry 表里的 DirEntry 信息是**冗余的**——命名空间的事实来源是 Dentry 表（`(parent, name) -> inode` 这条边），Inode 里的副本纯粹为了让目录能反向定位自己。代价是目录 rename 时必须同步更新这个字段（见 [8.4 rename](#84-rename)）。
+注意这两个字段和 Dentry 表里的 DirEntry 信息是**冗余的**——命名空间的事实来源是 Dentry 表（`(parent, name) -> inode` 这条边），Inode 里的副本纯粹为了让目录能反向定位自己。代价是目录 rename 时必须同步更新这个字段（见 [8.7 rename](#87-rename复杂度最高的操作)）。
 
 `Inode::snapshotLoadDirEntry()`（`src/meta/store/Inode.cc:157-189`）用它做反查：
 
@@ -969,7 +969,7 @@ struct Directory {
 
 **sync/close 明确跳过认证**（`src/meta/service/MetaOperator.cc:319-328`、`:330-339`）；pruneSession、dropUserCache 的入口也不走 `AUTHENTICATE` 宏（`src/meta/service/MetaOperator.cc:421-423`、`:425-432`）。但"跳过认证"不等于"跳过参数校验"：sync/close 仍会经过 `runInBatch()` 的 `req.valid()`。
 
-各请求 `valid()` 实现的具体检查项见 [16.2](#162-请求构造时的强校验)。
+各请求 `valid()` 实现的具体检查项见 [16.2](#16-rpc-接口参考)。
 
 ### 5.3 事务提交和重试
 

@@ -24,6 +24,8 @@ There are many types of metrics:
 
 Following is a partial list of the metrics and their meanings:
 
+Metric names may be assembled dynamically: `src/fbs/meta/Utils.h:158-177` appends `_total`, `_duplicate`, etc. to `meta_server.op`; `src/common/monitor/Recorder.cc:249-253` appends `.total`, `.current`, `.fails`, and latency suffixes for OperationRecorder. A literal full-name search alone cannot establish that a metric is missing.
+
 | Metric Name | Type         | Reset After Report | Description |
 |-----------------------------------------|--------------|--------------------|-------------|
 | fuse.dirty_inodes                       | value        | Y | Current number of dirty inodes |
@@ -36,7 +38,7 @@ Following is a partial list of the metrics and their meanings:
 | meta_server.op_code                     | count      | Y | Number of times a specific error code appears, tag is the specific error code |
 | meta_server.op_failed                   | count      | Y | Number of failed operations |
 | meta_server.op_idempotent               | count      | Y | Number of idempotent operations executed |
-| meta_server.op_duplicated               | count      | Y | Number of duplicated operations |
+| meta_server.op_duplicate               | count      | Y | Number of duplicated operations |
 | meta_server.op_running                  | count      | N | Number of running operations |
 | meta_server.op_total                    | count      | Y | Total number of operations |
 | meta_server.op_latency                  | latency      | Y | Metadata operation latency (nanoseconds) |
@@ -112,5 +114,5 @@ Following is a partial list of the metrics and their meanings:
 | storage.target.used_size                | value        | N | Target used space (bytes) |
 | storage.target.reserved_size            | value        | N | Target reserved space (bytes) |
 | storage.target.unrecycled_size          | value        | N | Target unrecycled space (bytes) |
-| storage.target_state                    | value        | N | Target state (0:invalid 1:uptodate 2:online 4:offline) |
+| storage.target_state                    | value        | N | Local target state (0:invalid 1:uptodate 2:online 4:offline); `src/storage/service/Components.cc:252`, `src/fbs/mgmtd/MgmtdTypes.h:21-28` |
 | storage.write.bytes                     | count      | Y | Total bytes written (includes write and update operations) |

@@ -1,6 +1,8 @@
 # Chunk Engine (Rust) 模块详细分析
 
 > 阅读路线：第 1 章明白它在整个存储栈中的位置 → 第 2 章建立空间感（磁盘布局与核心数据结构）→ 第 3 章按写/读/Compact 的真实执行顺序走一遍生命周期 → 第 4 章回看机制总结 → 第 5 章参考。
+>
+> 📊 **[交互版 →](html/chunk_engine.html)**：同一套源码做成可操作的推演——逐层下钻磁盘布局、亲手拼 Position 编码、分步看写请求落成磁盘字节（浏览器直接打开，无需环境）。覆盖磁盘布局、编码、位图、分配、写入决策、读路径、空间整理与恢复；完整正文可离线阅读。
 
 ## 目录
 
@@ -10,7 +12,7 @@
   - [2.2 Position 与 GroupId：一个 u64 定位一切](#22-position-与-groupid一个-u64-定位一切)
   - [2.3 GroupState：256 格的位图](#23-groupstate256-格的位图)
   - [2.4 Chunk 与 ChunkMeta](#24-chunk-与-chunkmeta)
-  - [2.5 Allocator 层次结构](#25-allocator-层次结构)
+  - [2.5 Allocator 层次结构](#25-engine-内存数据结构与-allocator-层次)
   - [2.6 MetaStore 与 RocksDB Key 设计](#26-metastore-与-rocksdb-key-设计)
 - [3. 动态视图：核心操作](#3-动态视图核心操作)
   - [3.0 全景时序图](#30-全景时序图)
@@ -55,13 +57,15 @@ fuse/UsrbIo → StorageOperator(handleUpdate) → ChunkEngineUpdateJob
       └── commit_chunk:  原子提交 RocksDB 事务
 ```
 
-**与 C++ 侧的分工**：C++ 侧的 `StorageOperator` 负责 chunk 级锁、链式转发、版本校验等**协议层**逻辑；Chunk Engine 负责**数据落盘和元数据持久化**这一层。
+**与 C++ 侧的分工**：C++ 侧的 `StorageOperator` 负责 chunk 级锁、链式转发、版本校验等**协议层**逻辑；Chunk Engine 负责**数据落盘和元数据持久化**这一层，同时在 Rust `update_chunk` 中执行 chain_ver、chunk_ver 与 expected_tag 校验。
 
 ---
 
 ## 2. 静态视图：磁盘布局与核心数据结构
 
 ### 2.1 磁盘布局总览
+
+> 📊 交互版：[磁盘目录逐层下钻（target → chunkSize 目录 → cluster 文件 → group → 槽位）](html/chunk_engine.html#sec-2-1)
 
 Chunk Engine 的东西分布在**两个世界**——磁盘上的持久化文件 + 进程内存中的运行时数据结构。这张图只画**磁盘上的**；内存中的 Allocator/缓存等在 2.5 节展开。
 
@@ -116,11 +120,13 @@ flowchart TB
 | 文件 | 内容 | 谁写 |
 |---|---|---|
 | **chunk 数据文件**（每 chunkSize 目录 256 个） | chunk 的实际数据字节（由 Position 算出偏移直接 pwrite/pread） | `file/cluster.rs` |
-| **RocksDB 文件**（meta/ 目录下的 WAL + SST） | 5 类 key-value（chunk 元数据、分配器位图、反向索引等，见 2.6 节） | `meta/rocksdb.rs` |
+| **RocksDB 文件**（meta/ 目录下的 WAL + SST） | 6 类业务 key-value（另有配置/版本 key）（chunk 元数据、分配器位图、反向索引等，见 2.6 节） | `meta/rocksdb.rs` |
 
 **注意**：group 是 cluster 文件内的一段逻辑空间，不是独立文件——分配用 `fallocate`（预留物理空间），回收用 `fallocate(PUNCH_HOLE)`（归还给文件系统），`cluster.rs:43-61`。Chunk Engine 自身的内存数据结构（Allocator/缓存/writing_list）**不在这张图里**，在 2.5 节。
 
 ### 2.2 Position 与 GroupId：一个 u64 定位一切
+
+> 📊 交互版：[Position/GroupId 位编码计算器 + 写请求定位逐步推演](html/chunk_engine.html#sec-2-2)
 
 Chunk Engine 最巧妙的设计是：**chunk 在磁盘上的物理位置完全由一个 64 位整数表达**，不需要任何指针或文件路径。
 
@@ -194,7 +200,7 @@ GroupState:
 | 方法 | 干什么 | 行号 |
 |---|---|---|
 | `allocate()` | 遍历 4 个 u64，找第一个 0 bit 置 1，返回槽位号 | `:56-67` |
-| `level()` | `count / (TOTAL_BITS / LEVELS)` → 0~3 四个活跃度等级 | `:74-76` |
+| `level()` | `count / (TOTAL_BITS / LEVELS)` → 未满时 0~3；满时返回 4，移入 full_groups | `:74-76` |
 | `is_full()` / `is_empty()` | count 达到 256 / 0 | `:48-53` |
 
 **level 的用途**：Allocator 从**最高 level**（最满的 group）优先分配——把chunk往已有数据的 group 里塞，减少空间碎片：
@@ -302,7 +308,7 @@ classDiagram
 | 类 | 职责 | 代码 |
 |---|---|---|
 | `Chunk` | 运行时对象：持 meta + 分配器引用，提供 pread/pwrite/COW/safe_write | `chunk.rs:9-12` |
-| `ChunkMeta` | 持久化元数据（RocksDB），`#[repr(C)]` 保证 C++ 透传 | `chunk_meta.rs:7-19` |
+| `ChunkMeta` | 持久化元数据（RocksDB），derse 序列化；FFI 转换为 `RawMeta` | `chunk_meta.rs:7-19` |
 | `Allocator` | 一种 chunkSize 的分配器外壳（Mutex + Cluster 文件组 + 计数器） | `allocator.rs:4-8` |
 | `ChunkAllocator` | 核心分配逻辑：group 位图管理 + level 优先 + 引用计数 | `chunk_allocator.rs:7-15` |
 | `GroupAllocator` | group 级分配/回收（决定开新 group 还是回收旧 group） | `group_allocator.rs` |
@@ -310,7 +316,7 @@ classDiagram
 | `Cluster` | 单个磁盘文件（O_SYNC + O_DIRECT 双 fd） | `cluster.rs:11-14` |
 | `GroupState` | 256 bit 位图，追踪一个 group 内的槽位占用 | `group_state.rs:8-11` |
 
-`Chunk` 是 Rust 侧的运行时对象（Arc 共享），`ChunkMeta` 是**持久化到 RocksDB 的元数据**（`#[repr(C)]` 保证 C++ 侧可以透传）。`uncommitted` 标记是崩溃恢复的关键。
+`Chunk` 是 Rust 侧的运行时对象（Arc 共享），`ChunkMeta` 是**持久化到 RocksDB 的元数据**（磁盘使用 derse 序列化；CXX 桥把固定前缀暴露为 `RawMeta`，etag 与 uncommitted 另有访问方法）。`uncommitted` 标记是崩溃恢复的关键。
 
 ### 2.5 Engine 内存数据结构与 Allocator 层次
 
@@ -330,7 +336,7 @@ flowchart TB
     subgraph VECS["Allocators (allocators.rs:6-8) — 11 种 chunkSize 各一个"]
         direction LR
         A0["Allocator[0]<br/>64KiB"]:::hot
-        A2["Allocator[2]<br/>512KiB"]:::hot
+        A2["Allocator[3]<br/>512KiB"]:::hot
         AD["⋯ 共11种<br/>64KiB~64MiB"]:::hot
     end
 
@@ -363,18 +369,20 @@ flowchart TB
 
 ### 2.6 MetaStore 与 RocksDB Key 设计
 
-RocksDB 里存 5 类 key（`meta_key.rs:7-15`）：
+RocksDB 里存 6 类业务 key（另有前缀长度与版本 key）（`meta_key.rs:7-15`）：
 
 | 前缀字节 | Key 格式 | Value | 用途 |
 |---|---|---|---|
 | `1` | `1 + !chunk_id[]` (取反) | ChunkMeta 序列化 | **主索引**：chunk → 元数据 |
 | `2` | `2 + GroupId(u64 BE)` | GroupState 位图 (32B) | 分配器状态 |
 | `3` | `3 + Position(u64 BE)` | chunk_id | **反向索引**：物理位置 → chunk |
-| `4` | `4` | used_size | 已用空间 |
-| `6` | `6 + timestamp + prefix + chunk_id` | chunk_id | 按时间查询（GC 用） |
-| `9` | `9 + prefix + chunk_id` | ChunkMeta | **writing chunk 日志**（崩溃恢复） |
+| `4` | `4 + prefix` | used_size | 已用空间 |
+| `6` | `6 + prefix + timestamp(u64 BE) + chunk_id_suffix` | chunk_id 或空值 | 按时间查询（GC 用） |
+| `9` | `9 + !chunk_id[]` | ChunkMeta | **writing chunk 日志**（崩溃恢复） |
+| `5` | `5` | prefix_len | 用量统计前缀长度（配置 key） |
+| `8` | `8` | version | 元数据格式版本（配置 key） |
 
-**为什么 chunk_id 取反**（`:28-34`）：RocksDB 默认字节序升序排列 key。chunk_id 取反后，**原始 chunk_id 越小 → 取反后越大 → 在 RocksDB 里排越后**。这样按 chunk_id 正序遍历时正好是 RocksDB 的逆序。
+**为什么 chunk_id 取反**（`:28-34`）：RocksDB 默认字节序升序排列 key。chunk_id 取反后，**原始 chunk_id 越小 → 取反后越大 → 在 RocksDB 里排越后**。`query_chunks` 从 end 对应的取反 key 开始向前 `next()`，实际返回 chunk_id 降序，区间仍为 [begin, end)。
 
 **add_chunk 一次写入的事务**（`meta_store.rs:143-191`）：
 
@@ -430,7 +438,7 @@ sequenceDiagram
     Eng->>CA: reference(pos) (引用计数++)
     Eng-->>CPP: ChunkArc (含 Position)
     CPP->>Dsk: pread(pos.offset(), buf) ← 直接读磁盘
-    CPP->>Eng: release_chunk (引用计数--)
+    CPP->>Eng: release_raw_chunk (Arc 释放，最后一个 Chunk drop 时减 position_rc)
     end
 
     rect rgb(255,240,220)
@@ -439,13 +447,13 @@ sequenceDiagram
     Eng->>MS: 遍历 group_to_chunks 前缀
     Eng->>Dsk: move_chunk = copy_chunk (读旧写新)
     Eng->>MS: move_chunk (原子更新RocksDB)
-    Eng->>Dsk: fallocate(PUNCH_HOLE) 回收旧group
+    Note over Eng,Dsk: 空 group 先入预分配池；后台超限后再 PUNCH_HOLE
     end
 ```
 
 ### 3.1 chunk 分配：从写请求的 size 到磁盘槽位
 
-所有写操作的第一步都是**分配一个 chunk**——从 `select_by_size` 的位运算到 `GroupState` 位图找空槽，三层查找全是内存操作，只有开新 group 时才碰磁盘：
+新 chunk、COW 与搬迁需要**分配一个 chunk**；原地追加、容量内截短和删除可复用旧位置。需要分配时——从 `select_by_size` 的位运算到 `GroupState` 位图找空槽，三层查找命中已有槽位时主要是内存操作；新 group 慢路径才需要 fallocate：
 
 **第一层：选哪个 Allocator**（`select_by_size`，`allocators.rs:57-66`，纯位运算 O(1)）：
 
@@ -490,9 +498,10 @@ ChunkAllocator 的内存状态:
 
 ```
 所有 active_levels 都空 →
-  ① unallocated_groups 里有吗？ → 有 → fallocate 分配这个 group
-  ② 没有 → next_group_id++ 分配新号 → fallocate → 写 RocksDB 登记
-  ③ 在新 group 的 slot 0 放这个 chunk
+  ① allocated_groups 有空 group → 直接复用已 fallocate 的空间（不发 IO）
+  ② 否则 allow_to_allocate=true → 复用 unallocated 编号或递增 next_group_id，再 fallocate
+     allow_to_allocate=false → NoSpace（但仍可用 active 或已预分配的空 group）
+  ③ 在取得的 group 中分配 slot；后台预分配还会登记 RocksDB group key
 ```
 
 **完整链路一图**（以 size=300KB 为例）：
@@ -516,9 +525,9 @@ Allocator[3] (512KiB 分配器)
   │
   └─ 没有 active group?
        GroupAllocator.allocate()              group_allocator.rs
-       → 新 group 或复用 unallocated
+       → 优先取 allocated 空 group，否则慢路径分配
        clusters.allocate(group_id)            clusters.rs:41
-       → fallocate(fd, offset, 512KB × 256)   ← 唯一碰磁盘的步骤
+       → 仅慢路径需 fallocate(fd, offset, 512KiB × 256)
        → 新 group 的 slot 0 放这个 chunk
 ```
 
@@ -539,10 +548,15 @@ update_chunk(chunk_id, req):                    // 返回 WritingChunk 或 Error
      // old_chunk = 有值(旧chunk的Arc) 或 无值(null)
 
   ③ 版本校验                                    // engine.rs:351-383
-     IF req.chain_ver < old.chunk_ver:  RETURN Error(ChainVersionMismatch)
-     IF req.update_ver <= old.chunk_ver: RETURN Error(ChunkCommittedUpdate)
-     IF req.update_ver > old.chunk_ver+1: RETURN Error(ChunkMissingUpdate)
-     IF req.etag != old.etag:            RETURN Error(ChunkETagMismatch)
+     IF req.chain_ver < old.chain_ver: RETURN Error(ChainVersionMismatch)
+     IF is_syncing: new_ver = req.update_ver
+     ELSE IF update_ver > 0:
+         IF update_ver <= old.chunk_ver: RETURN Error(ChunkCommittedUpdate)
+         IF update_ver > old.chunk_ver+1: RETURN Error(ChunkMissingUpdate)
+         new_ver = update_ver
+     ELSE: new_ver = old.chunk_ver + 1
+     IF expected_tag 非空且不等于旧 etag: RETURN Error(ChunkETagMismatch)
+     // create_new 且旧 chunk 存在会在前一步报 ChunkAlreadyExists
      // 防乱序 / 防过期 / 防脑裂
 
   ④ 三路分支写数据
@@ -552,7 +566,7 @@ update_chunk(chunk_id, req):                    // 返回 WritingChunk 或 Error
      ELSE IF req.is_remove:                     // 删除
          new_chunk = old_chunk (直接引用, 不写数据)
      ELSE IF req.is_syncing                     // 同步
-          OR offset < old.len                   // 覆盖写
+          OR (length > 0 AND offset < old.len)  // 有数据的覆盖写
           OR offset + len > old.capacity:       // 超出容量
          new_chunk = old_chunk.copy_on_write(data, offset)   // 分配新chunk
      ELSE:                                      // 纯追加写
@@ -573,11 +587,13 @@ update_chunk(chunk_id, req):                    // 返回 WritingChunk 或 Error
 
 ### 3.3 COW vs safe_write 的选择逻辑
 
-#### 设计动机：读写无锁
+#### 设计动机：数据读写与版本引用
 
-Chunk Engine 的读路径**不加任何锁**——读者直接 `pread` 磁盘，不持有 chunk 锁。无锁读的安全性不靠锁保护，靠一条空间不变量：
+`Engine::get` 会获取 `meta_cache.entry_by_ref` 的条目锁，分配器引用计数也有 Mutex；取得 `ChunkArc` 后，数据读取无需持有写入侧的 chunk 锁。其安全性来自旧版本引用与更新路径的组合：
 
-> **读写操作永远不会碰同一个磁盘字节。**
+> **覆盖写写入新 Position；追加保留旧逻辑数据，旧引用存活时位置不会被复用。**
+
+不对齐追加可能读取并重写包含旧尾部的 4KiB 块，因此不能把这条逻辑性质写成“物理字节绝不重叠”，更不能据此推导断电原子性。
 
 这条不变量由三路分支保障：追加写走 safe_write（新旧数据物理不重叠），覆盖写走 COW（写到全新位置，旧位置不动）。选择哪条路的判断，本质是判断"这次写入会不会与可能正在进行的读发生空间重叠"。
 
@@ -587,7 +603,7 @@ Chunk Engine 的读路径**不加任何锁**——读者直接 `pread` 磁盘，
 |---|---|---|
 | `is_remove` | 直接 clone | 不写数据，无重叠 |
 | `is_syncing` | **COW** | 同步数据来自源端，可能覆盖任意 offset；且源端给的是完整数据，不需要与本地旧数据合并（`skip_read=true`） |
-| `offset < old.len`（覆盖写） | **COW** | ★**新旧数据在物理上重叠**——如果原地写，正在读旧数据的读者会读到混合体 |
+| `length > 0 && offset < old.len`（覆盖写） | **COW** | ★**新旧数据在物理上重叠**——如果原地写，正在读旧数据的读者会读到混合体 |
 | `offset + len > capacity` | **COW** | 当前 chunk 容量不够，必须分配更大的 |
 | 其余（追加写） | **safe_write** | ★**新数据写在旧数据之后，物理上不重叠**——读者读 [0, old.len)，写者写 [old.len, new_len)，天然无竞争 |
 
@@ -603,7 +619,7 @@ commit 前:
   正在读位置A的读者 → 安全 ✓
 commit 后:
   RocksDB: chunk_id → 位置B (切指针)
-  新读者读B, 已持有A引用的旧读者继续读A
+  新读者读B, 已持有A引用的旧读者继续读A（元数据获取仍有条目锁）
   引用计数归零后才真正释放位置A
 ```
 
@@ -623,35 +639,38 @@ commit 后:
      重算 crc32c(buffer 全量)                        ← 联合校验和
 ```
 
-#### safe_write 内部（`chunk.rs:176-270`）— 按对齐情况分三种
+#### safe_write 内部（`chunk.rs:176-283`）— 截短、直接追加与尾块合并
 
 ```
-情况A: 全对齐 (len/offset/buf 都是4KB对齐) — 最快路径
-  IF offset > old.len:                            (中间有空洞)
-     pwrite(ZERO 填充, old.len → offset)
-  pwrite(data, offset)                             直接写磁盘
-  checksum = crc32c_combine(old_checksum, data)    拼接校验和, 不重算
+情况A: is_truncate && offset < old.len
+  pread 保留前缀（按4KiB读）；仅更新 len 与 checksum，不重写数据
 
-情况B: 部分不对齐
-  copy 到线程本地 buffer → 对齐化 → 一次 pwrite     避免多次小IO
-  checksum 重算
+情况B: old.len、offset 对齐，且 data 为空或起始地址对齐
+  offset > old.len → 先写 ZERO 补洞，crc32c_append 合并补零校验和
+  data 非空 → pwrite(data, offset)，crc32c_combine 拼接数据校验和
+  注意：此分支未要求 data.len 为4KiB倍数；cluster.pwrite 再据长度选 fd
+
+情况C: 非直接路径且扩展长度
+  若旧尾部不对齐 → 读最后一个4KiB块
+  在线程本地 buffer 中保留尾部、补零、追加新数据
+  按4KiB边界 pwrite；crc32c_append 只计算新增逻辑字节
 ```
 
 #### 性能对比
 
 | | safe_write | COW |
 |---|---|---|
-| 磁盘 IO | 1 次 pwrite（只写新数据） | 1 次 pread（读旧数据）+ 1 次 pwrite（写整个chunk） |
+| 磁盘 IO | 直接追加通常一次写；补洞可能增加写，不对齐尾部可能增加读 | 通常读旧写新；同步或完整覆盖可跳过旧数据读取 |
 | 内存分配 | 不分配新 chunk | 分配新 chunk（位图操作 + 引用计数） |
-| checksum | crc32c_combine 拼接（O(新增数据)） | 全量重算（O(整个chunk)）或源端直接给 |
-| chunk 元数据 | pos 不变，只更新 len/checksum | pos 换新，旧 chunk 等待回收 |
+| checksum | crc32c_combine 拼接（O(新增数据)） | 读旧合并时全量重算；skip_read 时复用传入校验和 |
+| chunk 元数据 | pos 不变，更新版本、len/checksum 等元数据 | pos 换新，旧 chunk 等待回收 |
 | 适用场景 | 顺序追加（fuse writeBuf 聚合后的 flush） | 随机覆盖 / 同步 / 超容量扩展 |
 
-**追加写的性能优势是 fuse 侧聚合的下游收益**：fuse 把多次小写攒成一次大 flush 后，到 Chunk Engine 的写入几乎总是纯追加（offset = old.len），走 safe_write 的最快路径（情况A：对齐 + 直接 pwrite + 拼接 checksum）。
+**追加写的性能优势是 fuse 侧聚合的下游收益**：fuse 把多次小写攒成一次大 flush 后，连续追加时更有机会满足 safe_write 的直接追加条件；随机覆盖仍走 COW，不能从聚合本身推导追加比例。
 
 ### 3.4 读路径
 
-读路径非常轻量（`engine.rs:184-209`）——Rust 侧**不做读 IO**，只负责查元数据和引用计数：
+读路径非常轻量（`engine.rs:184-209`）——`get` **不做数据读 IO**，负责查元数据和取得引用：
 
 ```
 get(chunk_id)
@@ -665,33 +684,25 @@ C++ 侧拿到 ChunkArc 后，有两种读法:
          Rust 内部调 pread 系统调用, 数据读到调用方给的 buf
 
   读法B: 通过 FdAndOffset → clusters.fd_and_offset(pos)
-         Rust 只返回 { fd: O_DIRECT 的文件描述符, offset: 磁盘偏移 }
+         Rust 只返回 { fd: direct_fd（文件系统不支持时回退 O_SYNC）, offset: 磁盘偏移 }
          C++ 自己调 pread(fd, offset, 目标buffer)
 ```
 
-**两种读法的实际使用场景**：
+**实际数据流（`src/storage/service/StorageOperator.cc:139-179`、`src/storage/aio/AioReadWorker.cc`）**：
 
-| 场景 | 走哪种 | 目标 buffer 是什么 | 数据路径 |
-|---|---|---|---|
-| **客户端读（UsrbIo）** | **读法B** (FdAndOffset) | 客户端 RPC 带来的 RDMARemoteBuf（应用共享内存的 RDMA 远端地址） | 磁盘 → DMA → 应用共享内存 ★零拷贝 |
-| **客户端读（FUSE）** | **读法B** (FdAndOffset) | fuse 进程 RDMA 池缓冲的远端地址 | 磁盘 → DMA → fuse RDMA 池缓冲 → fuse_reply_buf → 内核 |
-| **ResyncWorker 同步** | **读法A** (Chunk.pread) | 本地临时 buffer | 磁盘 → 本地 buffer → 发给后继 |
-| **checksum 校验 / COW 搬旧数据** | **读法A** (Chunk.pread) | 线程本地 AlignedBuffer | 磁盘 → 本地 buffer |
-
-**读法B（FdAndOffset 零拷贝）的数据流**——以 UsrbIo 读为例：
-
-```
-应用: prep_io(读文件 [0, 1MB) 到共享内存)
-  → fuse worker → BatchReadReq { chunk_id, remote_buf = RDMABuf }
-  → storage 收到 → C++ doRead:
-      ① Rust: get(chunk_id) → ChunkArc
-      ② Rust: fd_and_offset(pos) → { fd, offset }
-      ③ C++: pread(fd, offset, remote_buf_ptr)
-         磁盘 → DMA → 应用共享内存  ← 唯一一次 IO, 无中间拷贝
-      ④ RDMA 完成通知 → 写 CQE → 应用收割
+```text
+客户端发 BatchReadReq（含远端 RDMARemoteBuf 描述）
+  → StorageOperator 分配 Storage 本机注册的 localbuf
+  → ChunkEngine::aioPrepareRead 获取 ChunkArc + 本机 fd/offset
+  → AioReadWorker 用 libaio 或 io_uring 读盘到 localbuf
+  → 等 batch.complete()
+  → RDMA Write：Storage localbuf → 客户端 Iov / fuse 池缓冲
+  → RPC 返回；客户端后续写 CQE，应用收割
 ```
 
-**注意**：3FS 集群内部所有通信都走 RDMA（InfiniBand/RoCE），没有 TCP 回退——零拷贝设计完全依赖 RDMA 硬件（无 RDMA 环境最低可用 Soft-RoCE 跑通功能）。
+磁盘 DMA 的目标是 **Storage 本机内存**；跨主机的数据传输由网卡 RDMA Write 完成，不能将远端地址传给本机 `pread`。这里“零拷贝”指避免额外 CPU 数据拷贝，并非磁盘直接 DMA 到远程应用内存。小 IO 配置为 `SEND_DATA_INLINE` 时会拷入 RPC 响应。
+
+`get` 自身不做数据读盘；Rust `Chunk::pread` 仍用于 COW、搬迁、校验，以及 C++ `readChunk` 等同步读封装。网络 RPC 层同时实现 TCP 和 RDMA（`src/common/net/Transport.cc:75-95`、`Client.h:29-56`）；默认 Storage 大数据路径依赖 RDMA，不能泛化为“所有通信没有 TCP”。
 
 ### 3.5 Compact：搬走存活 chunk、回收空洞 group
 
@@ -736,7 +747,7 @@ C++ storage 服务启动
 
 ```
 get_compact_task(max_reserved):
-  reserved = counter.reserved_chunks()        // 全局统计: 所有 group 的空槽总数
+  reserved = counter.reserved_chunks()        // 当前大小档位的已分配空槽数
   IF reserved <= max_reserved:
       RETURN None                             // 碎片不够多, 不 compact
       // max_reserved 是阈值, 由 C++ 侧配置传入
@@ -748,7 +759,7 @@ get_compact_task(max_reserved):
           RETURN group_id                     // 这就是要 compact 的 group
 ```
 
-两步判断：① 全局空槽数超过阈值才启动；② 从最空的 level（碎片最多的 group）开始搬。
+两步判断：① 当前大小档位空槽数超过阈值才启动；② 从最空的 level（碎片最多的 group）开始搬。
 
 **冻结的机制与意义**：
 
@@ -782,7 +793,7 @@ finish_compact_task(group#7):
 
   IF group#7 不在 frozen_groups 里:
       // 说明全部搬走了, group 已被回收
-      // (位图清空 → group_allocator.deallocate → PUNCH_HOLE)
+      // (内存位图清空 → group_allocator.deallocate → allocated_groups 空闲池)
       → 什么都不做 (group 已经不存在了)
 ```
 
@@ -812,13 +823,13 @@ compact_groups(max_reserved):
 ```
 move_chunk(chunk_id):
   ① old_chunk = get(chunk_id)                 // 从缓存/RocksDB 拿到旧chunk
-     // 这一步会把 old_chunk 的引用计数 +1 (读 hold)
+     // Arc clone 保留旧 Chunk；不要等同于 position_rc 每读一次都 +1
 
   ② new_chunk = old_chunk.copy_chunk()         // chunk.rs:65-87
      ├─ allocate 一个新 chunk (在别的 group 分配新槽位)
      ├─ pread 旧 chunk 的全部数据到线程本地 buffer
      ├─ pwrite buffer 到新 chunk 的物理位置
-     └─ 复制 meta (保留 len/checksum/版本号, 只换 pos)
+     └─ 复制 meta (保留 len/checksum/版本号，换 pos，并清空 etag)
 
   ③ 原子切换 RocksDB:
      在 meta_cache 的锁保护下:
@@ -828,12 +839,14 @@ move_chunk(chunk_id):
      ELSE:
          RETURN None                   // 被其他人更新了, 不搬
 
-  ④ 旧 chunk 的引用计数 -1 (① 中 hold 的释放)
+  ④ 释放旧 Arc；最后一个 Arc 析构 Chunk 才减少 position_rc
      如果降为 0 → 位图置 0 → 槽位空闲
 
   当 group 里所有 chunk 都搬走后:
      group 的位图全空 → group_allocator.deallocate(group_id) → 放回空闲池
-     clusters.deallocate(group_id) → fallocate(PUNCH_HOLE)  ← 磁盘空间归还
+     后续 allocate_groups 发现空 group 池超过 max_remain
+       → do_allocate_task(Deallocate)：先删 RocksDB group key，再 PUNCH_HOLE
+     因此“槽位可复用”和“物理空间已归还”不是同一个时刻
 ```
 
 **move_chunk 在 RocksDB 里的事务**（`meta_store.rs:205-260`）：
@@ -845,7 +858,7 @@ move_chunk(chunk_id):
   ③ 删 pos_to_chunk_key(旧pos) (旧反向索引)
   ④ merge group_bits_key(新group) (新 group 位图 +1)
   ⑤ merge group_bits_key(旧group) (旧 group 位图 -1)
-  ⑥ 更新 used_size
+  ⑥ 位置变化时更新 used_size 差值；另更新 timestamp key，删除 writing key
 ```
 
 #### Compact 与正常读写的关系
@@ -863,43 +876,28 @@ move_chunk 是原子的:
 
 ### 3.6 崩溃恢复
 
-#### 问题：崩溃时留了什么脏数据
+#### 问题：数据、writing 日志、主索引是三个不同状态
 
-写路径是两阶段的（3.2 节）——`update_chunk` 先写数据和日志（`uncommitted=true`），`commit_chunk` 再原子提交。如果进程在两阶段之间崩溃：
-
-```
-崩溃前某个 chunk 的状态:
-  磁盘数据文件: [新数据已写入]               ← pwrite 已经落盘了
-  RocksDB:
-    chunk_meta_key → ChunkMeta { uncommitted: true }   ← 有主索引, 但标记为未提交
-    writing_chunk_key → ChunkMeta { uncommitted: true } ← ★有崩溃日志
-
-如果不做恢复的后果:
-  - 磁盘上有数据, RocksDB 里也有元数据 → chunk "看起来存在"
-  - 但它是未提交的 → 可能只有部分数据 (COW 搬了一半)
-  - 后续读 → 可能读到不完整数据 ✗
-  - 后续写 → update_chunk 检查 writing_list
-    发现"正在写" → 报错 "chunk is in writing" ✗ 永远写不进去!
+```text
+阶段                           数据文件         主索引(1)        writing日志(9)
+update 前                      旧数据/无        旧meta/无        无
+数据写完、日志尚未持久化       新数据已写       旧meta/无        无
+update 返回                    新数据已写       旧meta/无        新meta(uncommitted)
+commit 的 WriteBatch 成功       新数据已写       新meta           删除
 ```
 
-#### `Engine::open`（`engine.rs:31-75`）的恢复流程
+`persist_writing_chunk` 只写 writing key，不把未提交版本写入主索引；普通 `get` 仍返回旧主索引，首次创建但未提交则返回 None。数据写了一半就崩溃，不等于已经有成功持久化的 writing 日志。
 
-```
-open():
-  ① MetaStore::open                          -- 打开 RocksDB
-  ② occupy_uncommitted_positions()             -- 扫描 writing_chunk_key 前缀
-     → 找到所有 uncommitted=true 的 chunk
-  ③ Allocators::new                           -- 从 RocksDB 加载分配器状态
-  ④ 对每个未提交 chunk (engine.rs:58-68):
-     FOR (chunk_id, meta, _) IN uncommitted_chunks:
-         old_chunk = get(chunk_id)            -- 查是否有旧版本
-         allocator = select_by_pos(meta.pos)  -- 找到对应的分配器
-         chunk = allocator.reference(meta.pos) -- 引用计数 +1 (锁住位置)
-         writing_list[prefix][chunk_id] = { chunk, abort: true }
-                                              -- ★放入 writing_list 并标记 abort
-  ⑤ vacate_uncommitted_positions()             -- 清除 RocksDB 里的崩溃日志
-  ⑥ upgrade_version()                          -- 版本迁移
-```
+#### `Engine::open` 的恢复流程（`core/engine.rs:31-77`）
+
+1. 打开 MetaStore，扫描 writing 日志。
+2. `occupy_uncommitted_positions`：若未提交 Position 与主索引不同，临时加入反向索引与持久位图，让后续 Allocator 加载时保留该槽；同位置则无需重复占位。
+3. 从 RocksDB 加载 Allocators，建立旧主索引引用和 writing 位置引用。
+4. 在内存 `writing_list` 放入 `WritingHolder { abort: true }`，允许后续更新替换。
+5. `vacate_uncommitted_positions`：仅撤销第 2 步临时增加的反向索引和位图，**不删除 writing 日志**；内存引用继续保护位置。
+6. 执行版本迁移。
+
+保留日志使得“恢复后又一次崩溃、尚未再次写入”时，下次启动仍有恢复依据（`meta/meta_store.rs:372-445`）。
 
 #### `abort: true` 如何解除写入死锁
 
@@ -930,7 +928,7 @@ update_chunk 尝试写某个 chunk_id 时:
 | **解决的故障** | 函数出错 / 协程 cancel（进程还活着） | 进程死亡（SIGKILL / 段错误 / 断电） |
 | **触发时机** | WritingChunk 离开作用域的那一刻 | 下次启动时 |
 | **处理什么** | 内存中的 writing_list | RocksDB 磁盘上的 uncommitted 日志 |
-| **Drop 会执行吗** | ✅ 会——Rust 保证不管正常还是异常退出都执行 | ❌ 不会——内存已消失 |
+| **Drop 会执行吗** | 正常析构/栈展开时执行；abort、泄漏、跨 FFI 异常不保证 | ❌ 不会——内存已消失 |
 | **结果** | abort=true 或移除条目 | 重建 writing_list + abort=true |
 | **需要重启吗** | 不需要 | 需要重启 |
 
@@ -960,26 +958,13 @@ FFI 函数内部 Rust 拿回所有权后, 函数结束时 Drop 自动执行
 
 一句话总结：**Drop 是“实时保险”（进程存活时异常退出不泄漏），崩溃恢复是“事后补救”（重启时补建 abort 标记）——两者最终导向同一个状态：writing_list 里有 abort=true 的条目，后续写入不会被 "chunk is in writing" 卡住。**
 
-#### 恢复后的三种结局
+#### 恢复后如何继续
 
-```
-崩溃残留的 chunk (abort=true) 后续:
+- 再写同一 chunk_id：允许替换 abort holder，成功 commit 后删除 writing 日志，旧对象引用归零后位置可复用。
+- 普通 `get`：读取主索引或缓存中的已提交旧版本；未提交的新建 chunk 不会因此成为普通读可见数据。
+- 暂无访问：writing holder 保留未提交位置引用；上层恢复、`reset_uncommitted` 或后续更新负责推进处理，不能假设无人访问时自动 GC。
 
-  结局1: 有人再次写这个 chunk_id
-    → abort=true → 允许覆盖 → 正常 commit → 旧槽位回收
-
-  结局2: 有人读这个 chunk_id
-    → get() 正常返回 ChunkMeta (数据在磁盘上)
-    → C++ 侧版本校验发现 chunk_ver 不匹配 → 上层处理
-
-  结局3: 一直没人碰
-    → 磁盘空间被占用 (引用计数为 1)
-    → 等 GC / 上层删除 → 引用归零 → 槽位回收
-```
-
-#### 为什么恢复后立即清 RocksDB 日志
-
-如果不清，下次重启会重复扫描、重复恢复。清掉后 RocksDB 干净了，但 `writing_list`（**内存级**）里的 `abort=true` 仍然有效——进程退出就消失，不影响下次启动。
+Drop 是进程内资源管理；重启扫描是持久化恢复。两者都不能替代上层链复制的版本校验与故障恢复协议。
 
 ---
 
@@ -995,11 +980,11 @@ FFI 函数内部 Rust 拿回所有权后, 函数结束时 Drop 自动执行
 | **两阶段写** | update_chunk（写数据+日志，uncommitted）→ commit_chunk（原子 RocksDB 事务） | `engine.rs:295/:481` |
 | **writing_list 追踪** | DashMap 按 prefix 分片，记录正在写的 chunk；abort=true 允许覆盖崩溃残留 | `writing_chunk.rs:10` |
 | **meta_cache** | LockMap 分片锁缓存，get 优先查缓存，未命中走 RocksDB | `engine.rs:32/:184` |
-| **Compact = move_chunk** | 把存活 chunk 搬到新 group → PUNCH_HOLE 回收旧 group 空间 | `engine.rs:117-138` |
+| **Compact = move_chunk** | 搬迁后空 group 入池，后台超限时再 PUNCH_HOLE | `engine.rs:117-138` |
 | **崩溃恢复** | 扫 writing chunk 日志 → 恢复引用 → 标记 abort=true 等待覆盖 | `engine.rs:42-77` |
 | **chunk_id 取反做 key** | 使 RocksDB 字节序 = chunk_id 降序 | `meta_key.rs:28-34` |
 | **PUNCH_HOLE 回收** | fallocate(FALLOC_FL_PUNCH_HOLE) 归还物理空间给文件系统 | `cluster.rs:9/:43-61` |
-| **引用计数** | position_rc: ShardsMap<Position, u32>；read hold +1, release -1; 归零可回收 | `chunk_allocator.rs:13` |
+| **引用计数** | position_rc: ShardsMap<Position, u32>；Chunk clone/drop 调整 position_rc；Arc clone/drop 是另一层引用计数 | `chunk_allocator.rs:13` |
 
 ---
 
@@ -1007,17 +992,17 @@ FFI 函数内部 Rust 拿回所有权后, 函数结束时 Drop 自动执行
 
 ### 5.1 FFI 接口（CXX 桥）
 
-`cxx.rs`（604 行）通过 [CXX](https://cxx.rs/) 框架暴露给 C++ 侧调用：
+`cxx.rs`通过 [CXX](https://cxx.rs/) 框架暴露给 C++ 侧调用：
 
 | Rust 函数 | C++ 侧对应 | 说明 |
 |---|---|---|
-| `create(path, ...)` | `createEngine()` | 打开 Engine |
-| `get_raw_chunk(id)` | `getChunk()` | 查单个 chunk |
-| `get_raw_chunks(reqs)` | `batchGetChunks()` | 批量查 |
-| `update_raw_chunk(id, req)` | `updateChunk()` | 第一阶段写 |
-| `commit_raw_chunk(chunk, sync)` | `commitChunk()` | 第二阶段提交 |
-| `query_raw_chunks(begin, end)` | `queryChunks()` | 范围查询 |
-| `release_raw_chunk(ptr)` | `releaseChunk()` | 释放 Arc 引用 |
+| `create(path, ...)` | `chunk_engine::create()`（StorageTargets 初始化） | 打开 Engine |
+| `get_raw_chunk(id)` | `ChunkEngine::queryChunk / aioPrepareRead` | 查单个 chunk |
+| `get_raw_chunks(reqs)` | `Engine::get_raw_chunks`（FFI 批量入口） | 批量查 |
+| `update_raw_chunk(id, req)` | `ChunkEngine::update` | 第一阶段写 |
+| `commit_raw_chunk(chunk, sync)` | `ChunkEngine::commit` | 第二阶段提交 |
+| `query_raw_chunks(begin, end)` | `ChunkEngine::queryChunks` | 范围查询 |
+| `release_raw_chunk(ptr)` | `Engine::release_raw_chunk` | 释放 Arc 引用 |
 | `compact_groups()` | — | 后台 Compact |
 
 **错误码映射**（`cxx.rs:153-166`）：Rust 的 Error enum 映射到 C++ 侧的 StorageCode（如 `ChainVersionMismatch → 4081`）。
@@ -1041,5 +1026,5 @@ FFI 函数内部 Rust 拿回所有权后, 函数结束时 Drop 自动执行
 | `types/group_state.rs` | 163 | 256 bit 位图 |
 | `types/position.rs` | 117 | Position（u64 编码） |
 | `types/group_id.rs` | 114 | GroupId（u64 编码） |
-| `types/chunk_meta.rs` | 85 | ChunkMeta（序列化结构） |
+| `types/chunk_meta.rs` | 84 | ChunkMeta（序列化结构） |
 | `alloc/writing_chunk.rs` | 124 | WritingChunk + Drop 的 abort 机制 |

@@ -50,7 +50,7 @@
 ### 0.3 核心设计三句话
 
 1. **RoutingInfo 拉模式**：集群视图（节点/链/链表/target）由 MgmtdClient 定期拉取、版本比对、写时复制整体替换；所有子客户端共享这一份快照。
-2. **读写路径不对称**：读默认 LoadBalance 随机选 target 批量并行发；写固定发 chain **head**，CRAQ 链式复制对客户端完全透明（客户端的 updateVer 恒为 0）。
+2. **读写路径不对称**：读默认 LoadBalance 按批内与进程累计 IO 数均衡选 target，再批量并行发；写固定发 chain **head**，CRAQ 链式复制对客户端完全透明（客户端的 updateVer 恒为 0）。
 3. **两级重试**：传输层不重发（sendRetryTimes=1），重试全部在 StorageClientImpl 的外环完成——指数退避、失败计数、下一轮重选 target（failover）。
 
 ---
@@ -443,7 +443,7 @@ read/query 用热更新版（运行时可调），write/remove/truncate 用固�
 
 **阶段一：验证输入**。校验所有 IO 的 buffer 区间合法、按 data 排序后互不重叠（`validateDataRange`，`.cc:890-951`）。重叠的读是调用方 bug，在这里拦下比在服务端产生错数据好。如果开了 `max_read_io_bytes`，超大的 IO 先按 chunk 边界拆成子 IO（`.cc:953-992`）——单个 IO 太大不利于按节点分组摊开。
 
-**阶段二：选 target**。默认 LoadBalance 策略：对每个 IO 所在的 chain，沿 target 顺序收集 SERVING 的候选，随机挑一个（`selectRoutingTargetForOps`，`.cc:490-631`）。
+**阶段二：选 target**。默认 LoadBalance 策略：对每个 IO 所在的 chain，收集 SERVING 候选，随机初始化偏好，再按节点批内 IO 数优先、累计 IO 数次优选择（`TargetSelection.cc:20-42`）（`selectRoutingTargetForOps`，`.cc:490-631`）。
 
 这里有一条从 CRAQ 继承来的硬规则：**候选只取 chain 的前缀**——遇到第一个非 SERVING 的 target 就停止收集（`.cc:435-444`）。原因在链式复制的语义：head 提交的数据按顺序向后传播，链中间某个 target 断了，它后面的 target 即使 SERVING，也可能还没拿到最新数据。读它们不算错，但读到的可能是旧值——所以干脆不选。
 
@@ -768,7 +768,7 @@ bypass_disk_io、bypass_rdma_xmit、inject_random_server_error、inject_random_c
 | `src/client/mgmtd/MgmtdClient.h/.cc` | 核心实现（actor/寻址/心跳/续期/刷新） | h:14-26(配置), cc:38-66(工作项), 116(Impl), 170-189(withRetry), 240-318(后台任务), 320-376(session 续期), 378-420(actor), 459-599(寻址), 601-658(RoutingInfo), 688-743(心跳) |
 | `src/client/mgmtd/RoutingInfo.h/.cc` | RoutingInfo 快照包装 + 消费 API | h:10-63 |
 | `src/client/mgmtd/ICommonMgmtdClient.h` | 通用接口 | 10-39 |
-| `src/client/mgmtd/MgmtdClientForServer.h` / `ForClient.h` / `ForAdmin.h` | 三种角色 | — |
+| `src/client/mgmtd/MgmtdClientForServer.h` / `MgmtdClientForClient.h` / `MgmtdClientForAdmin.h` | 三种角色 | — |
 
 ### 14.3 相关但不在 src/client 的文件
 

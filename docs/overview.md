@@ -168,7 +168,7 @@ graph TD
     style SL3 fill:#9b59b6,color:#fff
 ```
 
-结果：**Chunk 0, 4, 8, 12... 都存到 Chain 5；Chunk 1, 5, 9, 13... 都存到 Chain 2**，以此类推。stripeSize=4 意味着文件数据同时分散在 4 条 Chain 上，可以并行读写。3FS 默认 stripeSize=200，即一个文件的数据同时分散在 200 条 Chain 上，充分聚合集群带宽。不同文件选取不同的起始 Chain + 不同的 shuffle 种子，所以不会都挤到同样的 Chain 上。
+结果：**Chunk 0, 4, 8, 12... 都存到 Chain 5；Chunk 1, 5, 9, 13... 都存到 Chain 2**，以此类推。stripeSize=4 意味着文件数据同时分散在 4 条 Chain 上，可以并行读写。本例若设置 stripeSize=200，则一个文件的数据分散在 200 条 Chain 上（具体由目录/文件 layout 配置及 ChainTable 决定，`src/meta/components/ChainAllocator.h:52-77,103-115`），充分聚合集群带宽。不同文件选取不同的起始 Chain + 不同的 shuffle 种子，所以不会都挤到同样的 Chain 上。
 
 #### Chain — CRAQ 链式复制
 
@@ -225,6 +225,126 @@ graph LR
 - **写采用 COW（写时复制）**：分配新物理块 → 读旧数据 → 应用更新 → 写新位置 → 原子更新元数据，旧数据在引用释放前可安全并发读
 - **元数据由 RocksDB 持久化**：chunk_id→chunk_meta、group_id→group_state、chunk_pos→chunk_id
 - **内存缓存 MetaCache**：chunk_id→chunk_info，加速查询
+
+
+
+#### 一个 8MB 文件的完整组织形式——从 Inode 到 SSD 槽位
+
+前几小节拆的是每一层的规则，这里换成静态解剖视角：一个写完的 8MB 文件（inode#100，chunkSize=1MB，stripeSize=4），在系统中每一处的**具体存在形式**——FDB 里 1 条 KV、8 个 ChunkId、4 条 Chain、24 份物理副本，以及每份副本在 Target 目录里的精确落点。
+
+```mermaid
+graph TB
+    F["/work/data.bin · 8MB<br/>应用所见：一个普通文件"]
+
+    KV[("Meta · FoundationDB<br/>key = INOD 前缀 + inode 100<br/>value = Inode<br/>· length: 8MB<br/>· Layout: chunkSize=1MB, stripeSize=4<br/>· chainTableId, tableVersion")]
+
+    subgraph CHUNK["逻辑 Chunk × 8 · ChunkId 128bit · 高 64bit 为 inodeId, 低 64bit 为 chunkIndex"]
+        direction LR
+        C0["100.0"]
+        C1["100.1"]
+        C2["100.2"]
+        C3["100.3"]
+        C4["100.4"]
+        C5["100.5"]
+        C6["100.6"]
+        C7["100.7"]
+    end
+
+    subgraph RI["RoutingInfo · 客户端与 Storage 各缓存一份, mgmtd 分发"]
+        direction LR
+        CH5["Chain 5<br/>T11 · T23 · T37<br/>Head→Tail"]
+        CH2["Chain 2<br/>T18 · T26 · T31<br/>Head→Tail"]
+        CH4["Chain 4<br/>T9 · T22 · T35<br/>Head→Tail"]
+        CH3["Chain 3<br/>T14 · T27 · T40<br/>Head→Tail"]
+    end
+
+    subgraph T11["Target 11 的数据目录（Node A · /disk1；链上 T23 / T37 目录同构）"]
+        RK[("meta/ · RocksDB<br/>key = 0x01 前缀 + ChunkId 16字节<br/>value = ChunkMeta<br/>· pos · chain_ver<br/>· chunk_ver · len<br/>· checksum · etag")]
+
+        subgraph SIZE["按 chunk 大小分目录, 11 档: 64KiB 到 64MiB"]
+            SZ["1MiB/"]
+            subgraph FILES["256 个数据文件: 00 到 FF"]
+                CL["1MiB/3F"]
+                subgraph GRP["文件内按 Group 划分<br/>每个 Group 有 256 个等大 chunk 槽"]
+                    S0["Group 517 · 槽 37<br/>chunk 100.0 的 1MB"]
+                    S4["Group 517 · 槽 112<br/>chunk 100.4 的 1MB"]
+                end
+            end
+        end
+    end
+
+    F -->|"1 条 Inode 记录"| KV
+    KV -.->|"Layout 决定切分与映射规则"| C0
+    C0 -->|"0 % 4 = 0"| CH5
+    C1 -->|"1 % 4 = 1"| CH2
+    C2 -->|"2 % 4 = 2"| CH4
+    C3 -->|"3 % 4 = 3"| CH3
+    C4 --> CH5
+    C5 --> CH2
+    C6 --> CH4
+    C7 --> CH3
+    CH5 -->|"T11 上存 100.0 和 100.4 两个 chunk"| RK
+    RK -.->|"pos 的 chunk_size 字段"| SZ
+    RK -.->|"pos 的 cluster 字段"| CL
+    RK -.->|"pos 的 group + index 字段"| S0
+
+    style C0 fill:#e74c3c,color:#fff
+    style C4 fill:#e74c3c,color:#fff
+    style CH5 fill:#e74c3c,color:#fff
+    style C1 fill:#2ecc71,color:#fff
+    style C5 fill:#2ecc71,color:#fff
+    style CH2 fill:#2ecc71,color:#fff
+    style C2 fill:#f39c12,color:#fff
+    style C6 fill:#f39c12,color:#fff
+    style CH4 fill:#f39c12,color:#fff
+    style C3 fill:#9b59b6,color:#fff
+    style C7 fill:#9b59b6,color:#fff
+    style CH3 fill:#9b59b6,color:#fff
+```
+
+- **颜色** = stripe 分组（与上文 Stripe 一节的配色一致）：同色 Chunk 进同色 Chain
+- **实线** = 组成 / 映射关系（文件由哪些结构构成），**虚线** = 决定关系（Layout 决定切分、pos 字段决定物理落点）
+
+**一个 chunk 的精确定位链**（以 chunk 100.0 为例，全部是静态结构，不含任何过程）：
+
+1. ChunkId（16 字节）作为 key，查目标 Target 的 `meta/` RocksDB，得到 ChunkMeta
+2. ChunkMeta.pos 是一个 u64，位布局为（`position.rs:12`）：
+
+| bit 63..40 | bit 39..32 | bit 31..8 | bit 7..0 |
+|---|---|---|---|
+| chunk_size（24bit） | cluster（8bit） | group（24bit） | index（8bit） |
+
+3. `chunk_size` → 选数据目录：`1MiB/`（11 档之一，`allocators.rs:15,33`）
+4. `cluster` → 选 256 个数据文件之一：`1MiB/3F`（`clusters.rs:30`，文件名即 cluster 号的两位十六进制）
+5. `group` + `index` → 文件内第 517 个 Group 的第 37 号槽位，槽大小 = chunk_size
+
+读和写共用这一套映射——客户端按 `chunkIndex % stripeSize` 找到 Chain 后，任意一个 Target 都能用同样的 ChunkId 定位到本地槽位。
+
+**组织形式总表**（8MB / stripeSize=4 / 3 副本）：
+
+| 所在位置 | 组织形式 | 本例 |
+|---|---|---|
+| Meta 的 FDB | `INOD 前缀 + inodeId` → Inode{ length, Layout{ chunkSize, stripeSize, chainTableId, tableVersion } } | 1 条 KV |
+| 逻辑层 | ChunkId = inodeId（高 64bit）+ chunkIndex（低 64bit），纯计算、无实体 | 8 个 |
+| 路由层 | RoutingInfo：chainId → ChainInfo{ targetId 列表，Head→Tail } | 4 条 Chain × 3 Target |
+| 副本层 | 每个 Chunk 在链上 3 个 Target 各存一份 | 24 份物理 chunk |
+| Target 的 meta/ | RocksDB：`0x01 + ChunkId` → ChunkMeta{ pos, chain_ver, chunk_ver, len, checksum, etag, uncommitted } | 每 Target 2 条 |
+| Target 的数据目录 | `{chunk_size}/`（11 档）× 256 文件（00~FF）× Group × 256 槽 | `1MiB/3F` · Group #517 · 槽 #37 |
+
+上文 Target 一节提到的 64KB / 512KB / 4MB 是三种代表性档位（SMALL / NORMAL / LARGE，`constants.rs:3-5`），实际共 11 档（64KiB 起、每档翻倍、至 64MiB）。
+
+结构源码索引：
+
+| 结构 | 源码位置 |
+|---|---|
+| ChunkId 128bit 编码 | `src/fbs/storage/Common.h:92` |
+| Layout 字段 | `src/fbs/meta/Schema.h:143` |
+| RoutingInfo 内容 | `src/fbs/mgmtd/RoutingInfo.h:42` |
+| ChunkMeta 字段 | `src/storage/chunk_engine/src/types/chunk_meta.rs:7` |
+| GroupId / Position 位编码 | `src/storage/chunk_engine/src/types/group_id.rs:13` · `position.rs:12` |
+| 目录布局：meta/ + 11 档 size 目录 | `src/storage/chunk_engine/src/core/engine.rs:34` · `alloc/allocators.rs:15` |
+| 256 个数据文件命名 00~FF | `src/storage/chunk_engine/src/file/clusters.rs:18,30` |
+| RocksDB key 前缀 | `src/storage/chunk_engine/src/meta/meta_key.rs:7` |
 
 
 
@@ -308,7 +428,7 @@ graph TD
 - **分解式架构**：聚合数千块 SSD 的吞吐和数百个存储节点的网络带宽
 - **强一致性**：基于 CRAQ（Chain Replication with Apportioned Queries）实现
 - **文件接口**：基于 FoundationDB 的无状态元数据服务，提供标准文件系统语义
-- **高性能**：180 节点集群聚合读吞吐达 6.6 TiB/s
+- **高性能**：项目 README 报告的 180 节点集群读压测约 6.6 TiB/s；这是该测试环境的结果，见 [基准描述](../README.md)，不是部署后的吞吐保证
 
 **典型工作负载：**
 

@@ -1,0 +1,6 @@
+{
+  "name": "3fs-chunk-engine-learning-docs",
+  "private": true,
+  "scripts": {"test": "node check_chunk_engine.cjs && node check_execution.cjs"},
+  "devDependencies": {"jsdom": "27.0.1"}
+}

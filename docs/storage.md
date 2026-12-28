@@ -5,28 +5,28 @@
 - [1. 模块定位与职责](#1-模块定位与职责)
 - [2. 核心概念](#2-核心概念)
   - [2.1 数据模型层级](#21-数据模型层级)
-  - [2.2 Chain - 复制链](#22-chain---复制链)
-  - [2.3 Target - 复制副本](#23-target---复制副本)
-  - [2.4 Chunk - 数据单元](#24-chunk---数据单元)
-  - [2.5 ChunkId - 数据寻址键](#25-chunkid---数据寻址键)
+  - [2.2 Chain - 复制链](#22-chain--复制链)
+  - [2.3 Target - 复制副本](#23-target--复制副本)
+  - [2.4 Chunk - 数据单元](#24-chunk--数据单元)
+  - [2.5 ChunkId - 数据寻址键](#25-chunkid--数据寻址键)
   - [2.6 Target 状态与角色](#26-target-状态与角色)
 - [3. 整体架构](#3-整体架构)
   - [3.1 分层结构](#31-分层结构)
-  - [3.2 Components - 核心组件容器](#32-components---核心组件容器)
+  - [3.2 Components - 核心组件容器](#32-components--核心组件容器)
   - [3.3 RPC 操作列表](#33-rpc-操作列表)
 - [4. 读路径](#4-读路径)
   - [4.1 流程图解](#41-流程图解)
   - [4.2 关键设计](#42-关键设计)
 - [5. 写路径与 CRAQ 链式复制](#5-写路径与-craq-链式复制)
   - [5.1 写操作流程](#51-写操作流程)
-  - [5.2 handleUpdate - 写操作的核心](#52-handleupdate---写操作的核心)
+  - [5.2 handleUpdate - 写操作的核心](#52-handleupdate--写操作的核心)
   - [5.3 Chunk 版本号机制](#53-chunk-版本号机制)
   - [5.4 Checksum 校验](#54-checksum-校验)
   - [5.5 写入路径的 4K 对齐](#55-写入路径的-4k-对齐)
 - [6. 可靠更新机制](#6-可靠更新机制)
   - [6.1 为什么需要三层 ID](#61-为什么需要三层-id)
   - [6.2 ReliableUpdate 流程图](#62-reliableupdate-流程图)
-  - [6.3 ReliableForwarding - 可靠链式转发](#63-reliableforwarding---可靠链式转发)
+  - [6.3 ReliableForwarding - 可靠链式转发](#63-reliableforwarding--可靠链式转发)
 - [7. 存储层](#7-存储层)
   - [7.1 StorageTarget - 双引擎抽象层](#71-storagetarget---双引擎抽象层)
   - [7.2 ChunkStore - 传统存储引擎](#72-chunkstore---传统存储引擎)
@@ -34,20 +34,20 @@
   - [7.4 ChunkMetadata - Chunk 元数据](#74-chunkmetadata---chunk-元数据)
 - [8. 数据同步 (Resync)](#8-数据同步-resync)
   - [8.1 同步场景](#81-同步场景)
-  - [8.2 ResyncWorker - 后台同步引擎](#82-resyncworker---后台同步引擎)
-  - [8.3 FullSync - 全量同步模式](#83-fullsync---全量同步模式)
-- [9. TargetMap - 本地路由信息](#9-targetmap---本地路由信息)
-  - [9.1 AtomicallyTargetMap - 原子更新](#91-atomicallytargetmap---原子更新)
+  - [8.2 ResyncWorker - 后台同步引擎](#82-resyncworker--后台同步引擎)
+  - [8.3 FullSync - 全量同步模式](#83-fullsync--全量同步模式)
+- [9. TargetMap - 本地路由信息](#9-targetmap--本地路由信息)
+  - [9.1 AtomicallyTargetMap - 原子更新](#91-atomicallytargetmap--原子更新)
   - [9.2 路由信息更新流程](#92-路由信息更新流程)
   - [9.3 Target 状态转换](#93-target-状态转换)
 - [10. 后台任务](#10-后台任务)
   - [10.1 任务总览](#101-任务总览)
   - [10.2 CheckWorker - 磁盘与空间管理](#102-checkworker---磁盘与空间管理)
-  - [10.3 AllocateWorker - Chunk 预分配与空间整理](#103-allocateworker---chunk-预分配与空间整理)
+  - [10.3 AllocateWorker - Chunk 预分配与空间整理](#103-allocateworker--chunk-预分配与空间整理)
   - [10.4 PunchHoleWorker - 空间回收](#104-punchholeworker---空间回收)
-- [11. UpdateWorker - 写入执行引擎](#11-updateworker---写入执行引擎)
+- [11. UpdateWorker - 写入执行引擎](#11-updateworker--写入执行引擎)
   - [11.1 架构](#111-架构)
-  - [11.2 UpdateJob - 写入任务](#112-updatejob---写入任务)
+  - [11.2 UpdateJob - 写入任务](#112-updatejob--写入任务)
 - [12. ChunkId 与数据布局](#12-chunkid-与数据布局)
   - [12.1 ChunkId 代码定义](#121-chunkid-代码定义)
   - [12.2 Chunk 大小](#122-chunk-大小)
@@ -777,7 +777,7 @@ chunk 锁保证 updateVer 严格递增。A 的写入未 commit 之前，B 一直
 | `kChunkMissingUpdate` | `writeIO.updateVer > updateVer + 1` | 版本号跳变，中间有丢失 | 阻塞/重试 | 需等待修复 |
 | `kChunkAdvanceUpdate` | 自增后 `updateVer > commitVer + 1` | 多个未提交写入堆积 | 返回错误 | 异常（DFATAL） |
 
-**kChunkCommittedUpdate — 重复请求（已提交）**：客户端发送写请求，Head 写入成功并链式传播到 Tail 完成提交（`commitVer` 已推进），但响应在返回途中丢失。客户端超时重试，携带相同的 `updateVer`。此时 `commitVer` 已 ≥ 该 `updateVer`，说明写入早已完成。视为成功，返回 `lengthInfo = req.payload.length`，`commitVer = req.payload.updateVer`。这是 CRAQ + ReliableUpdate 的核心场景——重试请求不会导致重复写入。
+**kChunkCommittedUpdate — 重复请求（已提交）**：客户端发送写请求，Head 写入成功并链式传播到 Tail 完成提交（`commitVer` 已推进），但响应在返回途中丢失。链式转发的重试携带相同非零 `updateVer`；客户端原始重试仍为 `updateVer=0`，依赖 channel/seqnum 去重。此时 `commitVer` 已 ≥ 该 `updateVer`，说明写入早已完成。视为成功，返回 `lengthInfo = req.payload.length`，`commitVer = req.payload.updateVer`。这是 CRAQ + ReliableUpdate 的核心场景——重试请求不会导致重复写入。
 
 **kChunkStaleUpdate — 重复请求（未提交）**：链式转发中，写请求 A（updateVer=5）已到达本节点并写入（`meta.updateVer=5`），但 A 还没转发到 successor 并返回 commitVer。此时另一个写请求 B（updateVer=5，相同 seqnum）到达，`updateVer(5) ≤ meta.updateVer(5)` 但 `> meta.commitVer`，说明该版本已写入但未提交。
 
@@ -867,7 +867,7 @@ self.pwrite(&vec[start as usize..new_len.next_multiple_of(ALIGN_SIZE.into())], s
 
 **1. 崩溃安全 — O_SYNC 不对齐写入可能 torn write**
 
-内核处理 O_SYNC 不对齐写入时隐式做 read-modify-write：先读 4K 页 → 修改 → 写回。但写回过程中崩溃可能导致 4K 页只写了一半（torn write），**超出写入范围的相邻数据也被损坏**。Direct IO 保证要么完整写入要么不写入，不会损坏相邻数据。
+内核处理 O_SYNC 不对齐写入时隐式做 read-modify-write：先读 4K 页 → 修改 → 写回。但写回过程中崩溃可能导致 4K 页只写了一半（torn write），**超出写入范围的相邻数据也被损坏**。`O_DIRECT` 只表示绕过页缓存，不保证写入原子性或掉电持久性。当前代码可证明的行为是按对齐选择 fd、覆盖写走 COW；不能从这些代码推导硬件断电原子性（`src/storage/chunk_engine/src/file/cluster.rs:17-105`）。
 
 **2. copy_on_write 提供原子性**
 
@@ -1341,7 +1341,7 @@ ChunkFileStore 通过 `fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, ...
    chunkSize 默认为 `{512KB, 1MB, 2MB, 4MB, 16MB, 64MB}`（`PhysicalConfig.h:21`），Rust 引擎每个 Group 包含 256 个 chunk（`chunk_engine/README.md`）。所有读写回收都以 chunkSize 为单位，避免小块随机打孔造成的细碎空洞。
 
 3. **Rust 引擎：compact_groups 整组回收**
-   ChunkEngine 不逐个 punch hole，而是由 AllocateWorker 周期性调用 `compact_groups()`，当 `reserved_chunks` 超过阈值时，将碎片化 Group 中的有效 chunk **整体搬迁到其他 Group**，旧 Group 对应的物理空间一次性释放。这避免了细碎空洞累积，代价是搬迁期间临时双倍空间占用。完整机制详见 [第 7.3.6 节](#736-空间回收与-compact-机制)。
+   ChunkEngine 不逐个 punch hole，而是由 AllocateWorker 周期性调用 `compact_groups()`，当 `reserved_chunks` 超过阈值时，将碎片化 Group 中的有效 chunk **整体搬迁到其他 Group**，旧 Group 先回到空闲预分配池，后续超池上限时才整组打洞。这避免了细碎空洞累积，代价是搬迁期间临时双倍空间占用。完整机制详见 [第 7.3.6 节](#736-空间回收与-compact-机制)。
 
 4. **256 文件轮转避免单文件过度稀疏**  
    每个 chunkSize 对应 256 个物理文件（`PhysicalConfig.h:20`），chunk 通过 `(chunkSize, fileIdx, offset)` 轮转分布。空洞被分散到 256 个文件中，单个文件的 extent 数量不会过度膨胀。
@@ -1370,7 +1370,7 @@ ChunkEngine 分为两个组件（`src/storage/chunk_engine/README.md`）：
 ```mermaid
 graph LR
     subgraph "ChunkEngine"
-        MC["MetaCache<br/>内存: chunk_id -> chunk_info<br/>包含 Arc<ChunkPos>"]
+        MC["MetaCache<br/>内存: chunk_id -> chunk_info<br/>包含 Arc<Chunk>"]
         AL["Allocator<br/>内存分配器<br/>Group/Chunk 位图管理"]
         MS["MetaStore (RocksDB)<br/>chunk_id -> meta<br/>group_id -> state<br/>chunk_pos -> chunk_id"]
     end
@@ -1383,7 +1383,7 @@ graph LR
 | ---- | ---- | ---- |
 | **Allocator** | 分配/回收 chunk 位置，纯内存操作 | 内存态，启动时从 RocksDB 加载 |
 | **MetaStore** | 持久化分配/回收事件 | RocksDB，WriteBatch 保证原子性 |
-| **MetaCache** | 内存缓存 chunk_id -> chunk_info | 内存态，含 `Arc<ChunkPos>` 引用计数 |
+| **MetaCache** | 内存缓存 chunk_id -> chunk_info | 内存态，含 `Arc<Chunk>` 引用 |
 
 #### 7.3.2 存储层级
 
@@ -1399,7 +1399,9 @@ ChunkEngine 的存储层级与传统引擎不同（`src/storage/chunk_engine/REA
 
 **分配算法**（`src/storage/chunk_engine/README.md`）：
 
-- 每个 group 用 **256-bit bitset**（4 个 uint64_t）跟踪 256 个 chunk 的分配状态
+- 当前实现支持 64KiB 至 64MiB 共 11 档（`types/constants.rs:3-8`）；上表磁盘容量与节点规模是 README 的估算示例，不是硬编码限制。
+
+每个 group 用 **256-bit bitset**（4 个 uint64_t）跟踪 256 个 chunk 的分配状态
 - 分配时用 `__builtin_ctz` 快速找到空闲位
 - 维护三个内存结构：
   - `active_groups`：当前活跃的 group，分配优先从此处取
@@ -1407,12 +1409,12 @@ ChunkEngine 的存储层级与传统引擎不同（`src/storage/chunk_engine/REA
   - `unallocated_groups`：未分配空间的 group
 
 **后台线程**：
-- `allocate_thread`：维持 `active_groups` 在目标大小范围内
-- `compact_thread`：定期扫描 `active_groups`，迁移所有 chunk 后释放整个 group 的空间
+- C++ `AllocateWorker`：维持 `allocated_groups` 空 group 池的预分配数量（`src/storage/worker/AllocateWorker.cc:36-57`）
+- 同一个 `AllocateWorker` 调 `compact_groups`：冻结并搬迁稀疏 group；空 group 先回到预分配池，后续超池上限才打洞
 
 #### 7.3.3 写入流程 - Copy-on-Write
 
-ChunkEngine 的写入采用 **Copy-on-Write** 策略（`src/storage/chunk_engine/README.md`）：
+ChunkEngine 的覆盖写、同步写与超容量扩展采用 **Copy-on-Write**；容量内追加和截短还可走 `safe_write`（`core/engine.rs:386-434`）。以下只展示 COW 分支（`src/storage/chunk_engine/README.md`）：
 
 ```
 1. 查询 MetaCache，获取当前 chunk_info
@@ -1424,9 +1426,9 @@ ChunkEngine 的写入采用 **Copy-on-Write** 策略（`src/storage/chunk_engine
 
 **崩溃安全**：步骤 3 中旧 chunk 不被修改，任何步骤失败旧数据完好。步骤 4 的 WriteBatch 保证原子性--新元数据和旧位置释放要么同时成功，要么同时失败。
 
-**引用计数安全**：使用 `Arc<ChunkPos>` 管理所有权（`src/storage/chunk_engine/README.md`）：
-- 分配返回 `Arc<ChunkPos>`，持久化失败时自动释放
-- 读操作也持有 `Arc<ChunkPos>`，保证读期间 chunk 不会被回收
+**引用计数安全**：当前代码使用 `Arc<Chunk>` 加 `position_rc: ShardsMap<Position, u32>` 管理所有权（`alloc/chunk.rs:9-14,290-301`）；README 中 `Arc<ChunkPos>` 是设计描述（`src/storage/chunk_engine/README.md`）：
+- `Allocator::allocate` 返回 `Chunk`，上层可再包装为 `Arc<Chunk>`，持久化失败时自动释放
+- 读操作也持有 `Arc<Chunk>`，保证读期间 chunk 不会被回收
 
 #### 7.3.4 C++/Rust 互操作
 
@@ -1435,8 +1437,8 @@ ChunkEngine 的写入采用 **Copy-on-Write** 策略（`src/storage/chunk_engine
 | C++ 接口 | Rust 接口 | 说明 |
 | ---- | ---- | ---- |
 | `aioPrepareRead()` | `engine.get_raw_chunk()` | 获取 chunk 的 fd + offset，供 AIO 读取 |
-| `update()` | `engine.get_writing_chunk()` | 获取 WritingChunk 句柄，写入数据 |
-| `commit()` | `engine.release_writing_chunk()` | 提交并释放 WritingChunk |
+| `update()` | `engine.update_raw_chunk()` | 获取 WritingChunk 句柄，写入数据 |
+| `commit()` | `engine.commit_raw_chunk()` | 提交并释放 WritingChunk |
 | `queryChunk()` | `engine.get_raw_chunk()` | 查询单个 chunk 元数据 |
 | `queryChunks()` | `engine.query_raw_chunks()` | 范围查询 chunk 元数据 |
 | `getAllMetadata()` | `engine.query_all_raw_chunks()` | 获取所有 chunk 元数据 |
@@ -1450,7 +1452,7 @@ ChunkEngine 的写入采用 **Copy-on-Write** 策略（`src/storage/chunk_engine
 | ---- | ---- | ---- |
 | 元数据存储 | LevelDB/RocksDB | RocksDB + 内存 MetaCache |
 | 空间分配 | ChunkMetaStore 管理，RemovedKey 回收 | Allocator 内存分配，Group 位图 |
-| 空间回收 | PunchHoleWorker punch hole | compact_thread 整组回收 |
+| 空间回收 | PunchHoleWorker punch hole | AllocateWorker 调 compact，空 group 超池上限后打洞 |
 | 写入策略 | 原地写（Direct IO / Buffered IO 选择） | Copy-on-Write（分配新位置，原子替换） |
 | 文件布局 | 256 文件/chunkSize，256MB 增量增长 | 256 文件/chunkSize，Group 为单位管理 |
 | fd 管理 | GlobalFileStore 双 fd 缓存 | Rust 侧直接管理 |
@@ -1540,9 +1542,9 @@ ChunkEngine 以 Group（256 个 chunk 槽位）为粒度向操作系统申请物
 
 问题在于：**删除是随机的，归还的槽位散落在各个 Group 中**。假设 10 个 Group 各有 200 个 chunk 被删除，`reserved_chunks` 高达 2000，但这些空闲槽位分散在 10 个 Group 里，每个 Group 只剩 56 个有效 chunk。这就是碎片化——空间总量不少，但无法整组释放。
 
-compact 的作用就是**消除碎片**：把稀疏 Group 里的有效 chunk 搬到其他 Group，腾空后整组释放，`reserved_chunks` 直接减少 256。
+compact 的作用就是**消除碎片**：把稀疏 Group 里的有效 chunk 搬到其他 Group，腾空后归入 `allocated_groups` 复用池；只有后续 `Deallocate` 真正释放 group 时，`reserved_chunks` 才减少 256。
 
-**触发判断**（`chunk_allocator.rs:207-223`）：AllocateWorker 每次循环传入 `max_reserved`（默认 1GB，即 `1GB / chunkSize` 个 chunk），Allocator 检查当前 `reserved_chunks` 是否超过此阈值：
+**触发判断**（`chunk_allocator.rs:207-223`）：AllocateWorker 每次循环传入 `max_reserved`（默认 `1_GB`，但当前调用链直接作为空槽数量传入，**没有除以 chunkSize**；不要把配置名中的容量字面量误读为这里按字节比较），Allocator 检查当前 `reserved_chunks` 是否超过此阈值：
 
 ```rust
 pub fn get_compact_task(&mut self, max_reserved: u64) -> Option<GroupId> {
@@ -1607,7 +1609,7 @@ move_chunk(chunk_id):
 4. **添加新 pos 映射**：`pos_to_chunk_key(new_pos)` → put chunk_id
 5. **占用新 Group 位**：`group_bits_key(new_group)` → merge `MergeState::acquire(new_index)`
 
-其中步骤 3 会导致旧 Group 的 `reserved_chunks` 通过 `deallocate` 间接归还。当旧 Group 的最后一个 chunk 被搬走时，`deallocate()`（`chunk_allocator.rs:173-205`）检测到 `state.is_empty()`，调用 `group_allocator.deallocate(group_id)` 释放整组物理空间。
+其中步骤 3 会导致旧 Group 的 `reserved_chunks` 通过 `deallocate` 间接归还。当旧 Group 的最后一个 chunk 被搬走时，`deallocate()`（`chunk_allocator.rs:173-205`）检测到 `state.is_empty()`，调用 `group_allocator.deallocate(group_id)` 把空 group 放回 `allocated_groups`；后台 `Allocator::do_allocate_task(Deallocate)` 才删除 group key 并打洞（`alloc/allocator.rs:79-100`）。
 
 ##### 6. finish_compact_task
 
@@ -1625,7 +1627,7 @@ move_chunk(chunk_id):
 - 磁盘使用率 >= `disk_reject_create_chunk_threshold`（默认 0.98）：`set_allow_to_allocate(false)`，禁止分配新 Group
 - 恢复后：`set_allow_to_allocate(true)`
 
-`allow_to_allocate` 只影响 `group_allocator.allocate()`（是否创建新 Group），**不影响 compact**。compact 的搬迁目标 Group 来自 `active_groups`（已有 Group），不需要分配新 Group。因此在磁盘满时 compact 仍然可以工作，将碎片整理到已有 Group 中。
+普通更新把 `allow_to_allocate` 传给分配器，已有 active 槽位和空 group 池仍可复用。Compact 的 `Chunk::copy_chunk` 显式调用 `allocate(true)`（`alloc/chunk.rs:65-67`），必要时仍可能 fallocate 新 group；因此不能保证磁盘满时一定成功，搬迁失败由 compact 的错误路径与解冻处理。
 
 ### 7.4 ChunkMetadata - Chunk 元数据
 
@@ -2153,7 +2155,7 @@ while (!stopping_) {
 ```cpp
 auto rawUsedSize = components_.storageTargets.engines()[i]->raw_used_size();
 recorder.position_count.set(rawUsedSize.position_count);  // chunk 位置总数
-recorder.position_rc.set(rawUsedSize.position_rc);        // Arc<ChunkPos> 引用计数
+recorder.position_rc.set(rawUsedSize.position_rc);        // Position 引用计数（不同于 Arc 的 strong_count）
 ```
 
 > **引擎归属**：**ChunkEngine 专属**。`raw_used_size()` 和 `position_count`/`position_rc` 是 Rust 引擎特有的指标，ChunkStore 不涉及。
@@ -2325,7 +2327,7 @@ state.holeCount += punchHoleCount;  // 记录已打洞数量
 | 空间回收机制 | RemovedKey 3 阶段管线 + 紧急回收 | Rust 引擎 `compact_groups` 整组回收 |
 | 紧急回收触发 | `setEmergencyRecycling(true)` 跳过 3d 延迟 | `set_allow_to_allocate(false)` 关闭分配器 |
 
-> ChunkEngine 不需要 PunchHoleWorker，因为它的空间回收由 Rust 侧的 `compact_thread` 通过 `compact_groups()` 整组复制回收，不产生稀疏空洞（见 7.3 节）。
+> ChunkEngine 不需要 PunchHoleWorker，因为它的空间回收由 C++ `AllocateWorker` 调用 Rust `compact_groups()` 搬迁，后续空 group 池超限时再整组 `PUNCH_HOLE` 释放物理空间（见 7.3 节）。
 
 #### 10.4.4 配置项
 

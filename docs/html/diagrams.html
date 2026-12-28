@@ -1,0 +1,49 @@
+<!-- diagram:2.4 -->
+<figure class="reading-diagram" aria-labelledby="chunk-model-caption">
+<div class="diagram-title">先分清对象，再看它们的持有关系</div>
+<div class="model-pair">
+<section class="model-box"><h4>Chunk · 运行时对象</h4><p>持有一份 <code>ChunkMeta</code> 和 <code>Arc&lt;Allocator&gt;</code>，提供数据 IO。</p><ul><li><code>pread / pwrite</code>：本地数据 IO</li><li><code>copy_on_write / safe_write</code>：两种更新方式</li><li><code>clone / drop</code>：维护 Position 引用计数</li></ul></section>
+<section class="model-box"><h4>ChunkMeta · 位置与版本</h4><p>通过 derse 序列化到 RocksDB，描述这个 chunk 的持久化状态。</p><ul><li><code>pos</code>：物理位置；<code>len / checksum</code>：数据边界与校验和</li><li><code>chain_ver / chunk_ver</code>：链和 chunk 版本</li><li><code>etag / uncommitted</code>：条件更新和未提交标记</li><li><code>timestamp / last_request_id / last_client_low / last_client_high</code>：时间与最后一次更新身份</li></ul></section>
+</div>
+<div class="relationship-note"><strong>持有关系：</strong>Chunk → ChunkMeta；Chunk → Arc&lt;Allocator&gt;。多个 Arc 可以指向同一个 Chunk，Arc 计数与 Position 计数分别管理。</div>
+<ol class="module-stack">
+<li><strong>Allocator</strong><p>每种 chunkSize 一个；持有 Mutex&lt;ChunkAllocator&gt;、Clusters 和 Counter。</p></li>
+<li><strong>ChunkAllocator → GroupAllocator / GroupState</strong><p>ChunkAllocator 管槽位、分组状态和引用计数；GroupAllocator 管空 group 池；GroupState 用位图记录一组 256 个槽。</p></li>
+<li><strong>Clusters → 256 个 Cluster</strong><p>Clusters 将 Position 定位到数据文件；每个 Cluster 持有 normal_fd 与 direct_fd，执行本地 IO 和 fallocate。</p></li>
+</ol>
+<figcaption id="chunk-model-caption">图 2-2 · 对象持有关系与分层职责。字段、接口与职责以本节说明和源码索引为依据。</figcaption>
+</figure>
+<!-- /diagram -->
+
+<!-- diagram:2.5 -->
+<figure class="reading-diagram" aria-labelledby="engine-memory-caption">
+<div class="diagram-title">Engine 的内存结构：先看容器，再展开分配器</div>
+<div class="tree-root"><strong>Engine</strong><span>一个 target 的本地引擎实例</span></div>
+<dl class="component-list">
+<div><dt>MetaStore</dt><dd>RocksDB 封装，管理主索引、位图与 writing 日志。</dd></div>
+<div><dt>meta_cache</dt><dd>LockMap&lt;Bytes, ChunkArc&gt;，缓存已提交版本并保护条目切换。</dd></div>
+<div><dt>writing_list</dt><dd>按 prefix 分片的在写记录，保存 Chunk 与 abort 标记。</dd></div>
+<div><dt>workers</dt><dd>保存显式启动的 Rust worker 句柄；Storage 的周期分配/整理由 C++ AllocateWorker 调用。</dd></div>
+<div class="component-expanded"><dt>Allocators</dt><dd>11 个容量档位：64KiB × 2ⁱ，i = 0…10。</dd></div>
+</dl>
+<div class="tree-branch">
+<h4>展开其中一个 Allocator <small>例如 Allocator[3] · 512KiB</small></h4>
+<div class="allocator-grid">
+<section class="model-box"><h5>Mutex&lt;ChunkAllocator&gt;</h5><dl class="state-list"><div><dt>full_groups</dt><dd>256 槽全部占用</dd></div><div><dt>active_groups + active_levels</dt><dd>可分配的 group，按满度分 0–3 档</dd></div><div><dt>frozen_groups</dt><dd>正在 compact，暂停分配新槽</dd></div><div><dt>GroupAllocator</dt><dd>已分配空 group 池与待分配编号</dd></div><div><dt>position_rc</dt><dd>位置引用计数，保护仍被使用的数据</dd></div></dl></section>
+<section class="model-box"><h5>文件与计数</h5><ul><li><strong>Clusters：</strong>本大小档位的 256 个数据文件。</li><li><strong>AllocatorCounter：</strong>已分配空间、空闲容量和引用统计。</li></ul><p>锁内主要维护分配状态；数据文件对象通过 Clusters 执行 IO。</p></section>
+</div></div>
+<figcaption id="engine-memory-caption">图 2-3 · 缩进表示持有与展开；磁盘上的 group 与内存中的 group 状态表是不同层面。</figcaption>
+</figure>
+<!-- /diagram -->
+
+<!-- diagram:3.0 -->
+<figure class="reading-diagram" aria-labelledby="operations-caption">
+<div class="diagram-title">三条路径，三个不同的完成条件</div>
+<div class="operation-lanes">
+<section class="operation-lane"><h4>写入</h4><p class="lane-goal">完成条件：发布新元数据</p><ol><li><strong>update_chunk</strong><span>校验请求、版本与 expected_tag</span></li><li><strong>选择更新方式</strong><span>新分配、COW、safe_write 或删除 clone</span></li><li><strong>持久化 writing 日志</strong><span>返回 WritingChunk；主索引仍未切换</span></li><li><strong>C++ 完成链式编排</strong><span>转发、等待后继并决定提交</span></li><li><strong>commit_chunk</strong><span>WriteBatch 原子更新主索引并删除 writing 日志</span></li></ol></section>
+<section class="operation-lane"><h4>读取</h4><p class="lane-goal">完成条件：数据送达客户端</p><ol><li><strong>get / batch_get</strong><span>查缓存或 RocksDB，取得 ChunkArc</span></li><li><strong>获取 fd 与偏移</strong><span>Position 指定本机文件和字节位置</span></li><li><strong>AIO 读本地磁盘</strong><span>读入 Storage 本机注册的 localbuf</span></li><li><strong>RDMA Write</strong><span>把 localbuf 数据传到客户端内存</span></li><li><strong>释放读取引用</strong><span>旧版本引用消失后，相应位置才可能复用</span></li></ol></section>
+<section class="operation-lane"><h4>Compact</h4><p class="lane-goal">完成条件：腾空 group 并回池</p><ol><li><strong>选择稀疏 group</strong><span>从 active 转为 frozen，停止接收新分配</span></li><li><strong>遍历反向索引</strong><span>找出该 group 的存活 chunk</span></li><li><strong>复制到新位置</strong><span>读旧数据、写新数据</span></li><li><strong>原子切换元数据</strong><span>确认缓存仍是旧 Arc 后再提交替换</span></li><li><strong>回池或解冻</strong><span>空 group 入池；剩余 chunk 则恢复 active。后台超池上限后才打洞</span></li></ol></section>
+</div>
+<figcaption id="operations-caption">图 3-1 · 每列从上往下阅读；三列是独立路径，不表示横向步骤同时发生。</figcaption>
+</figure>
+<!-- /diagram -->
